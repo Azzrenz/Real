@@ -91,15 +91,28 @@ pub(crate) mod th {
     pub(crate) const INJECT_SKILL_IDX_CHARS: usize = 3_000;
 
     // ── L0 入库 · 全文层落盘（spill）───────────────────────────────────
-    pub(crate) const SPILL_THRESHOLD_CHARS: usize = 2_000;
+    /// 通用档阈值（`run` / `search` / `web_*`）——**锚点**，也是当前实际取值。
+    ///
+    /// 2026-11-05：原 2,000。实测 `ls -1 dir`、`wc -c && grep | head -20` 这类十几行的
+    /// 常规探测输出就有 1.2–1.8KB，卡在 2,000 上会被溢出，模型只看到头尾预览、
+    /// 分辨不出结论，只能重跑同一条命令。锚点与下限一起提到 4,000。
+    pub(crate) const SPILL_THRESHOLD_CHARS: usize = 4_000;
 
     /// 动态溢出阈值的**下限**（字符）。
-    pub(crate) const MIN_DYNAMIC_SPILL_CHARS: usize = 1_000;
+    // 2026-11-05：原 1_000。实测 `ls -1 dir` / `wc -c && grep | head -20` 这类十几行的
+    // 常规探测输出就有 1.2–1.8KB，被溢出后只回头尾预览，模型分辨不出结论，
+    // 只能重跑同一条命令——越到会话后段越读不到东西。下限提到 4_000。
+    pub(crate) const MIN_DYNAMIC_SPILL_CHARS: usize = 4_000;
 
     /// 动态溢出阈值的**上限**（字符）。
     pub(crate) const MAX_DYNAMIC_SPILL_CHARS: usize = 4_000;
 
-    /// **动态 spill 阈值** —— 按「当前历史体量 vs 稳态水位」的**反比**缩放，取代一刀切常量。
+    /// **动态 spill 阈值** —— 按「当前历史体量 vs 稳态水位」缩放，取代一刀切常量。
+    ///
+    /// ⚠️ 2026-11-05 起**区间退化**：锚点 / 下限 / 上限三值相等（都是 4,000），
+    /// 也就是实测后决定「不再随历史收紧」——收紧会把常规探测输出也判成过宽，
+    /// 越到会话后段模型越读不到结论，只能重跑同一条命令。
+    /// 结构保留（clamp 与反比都在）：将来要重启动态区间，改常量即可，逻辑不用重写。
     pub(crate) fn spill_threshold_for(input_tokens: u64) -> usize {
         // 空历史 ⇒ 最宽松（无压力，不必省）
         if input_tokens == 0 {
@@ -108,6 +121,12 @@ pub(crate) mod th {
         let anchor = super::window_safe_tokens() as u64;
         if anchor == 0 {
             return SPILL_THRESHOLD_CHARS;
+        }
+        // 反比只在历史真的逼近窗口水位时才生效。原先无门槛，历史一长阈值就掉到
+        // 下限，把「常规探测输出」也判成过宽——归因错了对象。
+        // 低于水位七成：无压力，直接给最宽松档。
+        if input_tokens.saturating_mul(10) < anchor.saturating_mul(7) {
+            return MAX_DYNAMIC_SPILL_CHARS;
         }
         // 反比：历史越大，允许的单条越小。`saturating_mul` 防溢出（anchor 量级 1e4）。
         let v = (SPILL_THRESHOLD_CHARS as u64).saturating_mul(anchor) / input_tokens.max(1);
@@ -473,7 +492,7 @@ pub(crate) const MECHANISMS: &[Mechanism] = &[
         stage: Stage::JustDone,
         judge: "单条回执超阈值 ⇒ 全文落盘 + 上下文只留「结构感知预览 + 回取指针」\
                 （`mcp::spill::maybe_spill`，在**工具返回那一刻**执行）。阈值按工具分档：\
-                通用 th::SPILL_THRESHOLD_CHARS(2,000) / read 全文 th::READ_SPILL_THRESHOLD_CHARS(16,000) / \
+                通用 th::SPILL_THRESHOLD_CHARS(4,000) / read 全文 th::READ_SPILL_THRESHOLD_CHARS(16,000) / \
                 read lines th::READ_LINES_SPILL_THRESHOLD_CHARS(40,000)；\
                 `modify` 永不落盘（结果本来就小）；`read` 读自己落盘的 spill 文件时豁免\
                 （防「落盘 → 回读 → 再落盘」的循环）。\
@@ -595,7 +614,7 @@ mod tests {
              否则所谓动态化就是偷偷调参",
             th::SPILL_THRESHOLD_CHARS
         );
-        // ② 反比单调：历史越大，阈值越小（越该落盘）
+        // ② 单调不增：历史越大，阈值只会更小（不会反向放宽）
         let short = th::spill_threshold_for(anchor / 2);
         let steady = th::spill_threshold_for(anchor);
         let long = th::spill_threshold_for(anchor * 4);
@@ -603,12 +622,16 @@ mod tests {
             short >= steady && steady >= long,
             "阈值必须随历史体量单调不增：短({short}) / 稳态({steady}) / 长({long})"
         );
-        assert!(
-            short > long,
-            "短任务({short}) 与长任务({long}) 必须真的拉开差距 —— \
-             若两端被夹到同一值，动态化等于没做"
+        // ③ 当前口径：**不收紧**（锚点 = 下限 = 上限 = 4,000）。
+        //    实测结论：收紧会把常规探测输出判成过宽，越到会话后段越读不到结论。
+        //    将来若重启区间（让 short > long），先读上面常量处的注释再改这条。
+        assert_eq!(
+            (th::MIN_DYNAMIC_SPILL_CHARS, th::MAX_DYNAMIC_SPILL_CHARS),
+            (th::SPILL_THRESHOLD_CHARS, th::SPILL_THRESHOLD_CHARS),
+            "区间已退化：三值必须相等。要重启动态区间，先改这里并在注释里写明依据"
         );
-        // ③ 两端夹紧：任何输入（含 0 与极大值）都不得越界
+        assert_eq!(short, long, "区间退化时短/长历史阈值应一致（不再收紧）");
+        // ④ 两端夹紧：任何输入（含 0 与极大值）都不得越界
         for input in [0u64, 1, anchor / 10, anchor, anchor * 4, anchor * 100, u64::MAX] {
             let v = th::spill_threshold_for(input);
             assert!(
