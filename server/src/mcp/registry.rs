@@ -243,25 +243,91 @@ pub trait BuiltinTool: Send + Sync {
 
 enum Target {
     Builtin(Arc<dyn BuiltinTool>),
-    Mcp { server: String },
+    Mcp {
+        server: String,
+        /// 服务器**那边**的工具名。
+        ///
+        /// 为什么要单独存：解决同名冲突时我们给模型看的是 `{server}_{tool}`（改了名），
+        /// 但 MCP 服务器只认它自己声明的名字。早先这里只有 `server`，调用时把改过的
+        /// 名字原样发过去，服务器回 `没有这个工具：uifoundry-self_read_text` —— 加了前缀
+        /// 的那份等于不可用。改名只能改"调用方的视图"，不能改"被调用方的标识"。
+        remote: String,
+    },
 }
 
 impl Clone for Target {
     fn clone(&self) -> Self {
         match self {
             Target::Builtin(b) => Target::Builtin(Arc::clone(b)),
-            Target::Mcp { server } => Target::Mcp { server: server.clone() },
+            Target::Mcp { server, remote } => Target::Mcp {
+                server: server.clone(),
+                remote: remote.clone(),
+            },
         }
     }
+}
+
+/// 会话级实例上限：一个工程一台进程，够用即可；超出按最久未用淘汰（子进程随之退出）。
+const MAX_SCOPED_CLIENTS: usize = 6;
+
+/// 参数里的工程根占位符。写成 `--root=${workspace}` 这种**单 token** 形式，
+/// 这样启动时（还不知道会话工程）把整条参数丢掉即可，服务端会回落到自己的默认根。
+pub const WORKSPACE_TOKEN: &str = "${workspace}";
+
+/// 该配置是否需要按会话工程分开起进程。
+pub fn is_workspace_scoped(args: &[String]) -> bool {
+    args.iter().any(|a| a.contains(WORKSPACE_TOKEN))
+}
+
+/// 展开参数：有工程根就替换；没有（启动枚举工具时）就把含占位符的参数整条丢掉。
+pub fn expand_args(args: &[String], workspace: Option<&str>) -> Vec<String> {
+    args.iter()
+        .filter_map(|a| {
+            if a.contains(WORKSPACE_TOKEN) {
+                workspace.map(|ws| a.replace(WORKSPACE_TOKEN, ws))
+            } else {
+                Some(a.clone())
+            }
+        })
+        .collect()
+}
+
+/// 复制一份配置（`McpServerConfigRef` 没有派生 Clone）
+fn clone_cfg(c: &McpServerConfigRef) -> McpServerConfigRef {
+    McpServerConfigRef {
+        name: c.name.clone(),
+        transport: c.transport.clone(),
+        command: c.command.clone(),
+        args: c.args.clone(),
+        url: c.url.clone(),
+        headers: c.headers.clone(),
+    }
+}
+
+/// 启动时那份（只用于枚举工具）：带 `${workspace}` 的参数整条丢掉
+fn startup_cfg_of(c: &McpServerConfigRef) -> McpServerConfigRef {
+    let mut out = clone_cfg(c);
+    out.args = expand_args(&c.args, None);
+    out
 }
 
 pub struct Registry {
     tools: std::sync::RwLock<Vec<ToolDef>>,
     targets: std::sync::RwLock<HashMap<String, Target>>,
-    mcp_clients: tokio::sync::RwLock<Vec<McpClient>>,
+    mcp_clients: tokio::sync::RwLock<Vec<Arc<McpClient>>>,
+    /// 会话级实例：(server, 工程根) → 连接。只有 cfg 里带 `${workspace}` 的 server 会有。
+    mcp_scoped: tokio::sync::RwLock<HashMap<(String, String), ScopedClient>>,
+    /// 各 server 的连接配置（按需起会话级实例时要照着它展开参数）
+    mcp_cfgs: std::sync::RwLock<HashMap<String, McpServerConfigRef>>,
     /// 连接失败记录（name → 原因；重连成功后清除）——状态接口的数据源
     mcp_failures: std::sync::Mutex<HashMap<String, String>>,
     result_truncate_chars: usize,
+}
+
+/// 一台绑定了具体工程根的 MCP 进程
+struct ScopedClient {
+    client: Arc<McpClient>,
+    last_used: Instant,
 }
 
 /// 自含证据工具（audit/diagnose）的结果截断上限（晚·第一层）
@@ -284,7 +350,12 @@ impl Registry {
         // 内建工具总线（tools/ 模块：契约驱动，见 tools/mod.rs）
         let builtins: Vec<Arc<dyn BuiltinTool>> = crate::tools::builtins();
 
-        let mcp_clients = crate::mcp::client::connect_servers(mcp_configs).await;
+        // 启动时的只为「枚举工具、给模型看清单」——会话级实例等真正调用时按工程根再起。
+        // 带 `${workspace}` 的参数在这一步整条丢掉，服务端回落到它自己的默认根。
+        let startup_cfgs: Vec<McpServerConfigRef> =
+            mcp_configs.iter().map(startup_cfg_of).collect();
+        let mcp_clients = crate::mcp::client::connect_servers(&startup_cfgs).await;
+        let mcp_clients: Vec<Arc<McpClient>> = mcp_clients.into_iter().map(Arc::new).collect();
 
         let mut tools: Vec<ToolDef> = Vec::new();
         let mut targets: HashMap<String, Target> = HashMap::new();
@@ -319,6 +390,7 @@ impl Registry {
                             final_name.clone(),
                             Target::Mcp {
                                 server: client.server_name.clone(),
+                                remote: t.name.clone(),
                             },
                         );
                         tools.push(ToolDef {
@@ -340,6 +412,13 @@ impl Registry {
             tools: std::sync::RwLock::new(tools),
             targets: std::sync::RwLock::new(targets),
             mcp_clients: tokio::sync::RwLock::new(mcp_clients),
+            mcp_scoped: tokio::sync::RwLock::new(HashMap::new()),
+            mcp_cfgs: std::sync::RwLock::new(
+                mcp_configs
+                    .iter()
+                    .map(|c| (c.name.clone(), clone_cfg(c)))
+                    .collect(),
+            ),
             mcp_failures: std::sync::Mutex::new(HashMap::new()),
             result_truncate_chars,
         })
@@ -374,7 +453,7 @@ impl Registry {
             for st in out.iter_mut() {
                 st.tool_count = targets
                     .values()
-                    .filter(|t| matches!(t, Target::Mcp { server } if server.as_str() == st.name.as_str()))
+                    .filter(|t| matches!(t, Target::Mcp { server, .. } if server.as_str() == st.name.as_str()))
                     .count();
             }
         }
@@ -384,7 +463,12 @@ impl Registry {
     /// 热同步单个 MCP 服务器（新增/改配置/重连统一入口）
     pub async fn upsert_mcp_server(&self, cfg: &McpServerConfigRef) -> Result<(), String> {
         self.remove_mcp_server(&cfg.name);
-        match McpClient::connect(cfg).await {
+        // 记下原始配置（含占位符）：真正干活时会照它按会话工程再展开、另起一台
+        self.mcp_cfgs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cfg.name.clone(), clone_cfg(cfg));
+        match McpClient::connect(&startup_cfg_of(cfg)).await {
             Ok(client) => {
                 // 注册该 server 的工具（冲突消解：重名加 <server>_ 前缀，内建/域优先）
                 let list = client.list_tools().await.map_err(|e| e.to_string())?;
@@ -408,6 +492,7 @@ impl Registry {
                             final_name.clone(),
                             Target::Mcp {
                                 server: cfg.name.clone(),
+                                remote: t.name.clone(),
                             },
                         );
                         def.name = final_name;
@@ -415,7 +500,7 @@ impl Registry {
                     }
                     tools.sort_by(|a, b| a.name.cmp(&b.name));
                 }
-                self.mcp_clients.write().await.push(client);
+                self.mcp_clients.write().await.push(Arc::new(client));
                 self.mcp_failures
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -441,7 +526,7 @@ impl Registry {
         {
             let mut targets = self.targets.write().unwrap_or_else(|e| e.into_inner());
             targets.retain(|tool_name, t| {
-                if matches!(t, Target::Mcp { server } if server == name) {
+                if matches!(t, Target::Mcp { server, .. } if server == name) {
                     doomed.push(tool_name.clone());
                     false
                 } else {
@@ -456,6 +541,88 @@ impl Registry {
         if let Ok(mut clients) = self.mcp_clients.try_write() {
             clients.retain(|c| c.server_name != name);
         }
+        // 会话级实例与配置一并撤掉：否则重连后还会用旧配置悄悄起进程
+        if let Ok(mut scoped) = self.mcp_scoped.try_write() {
+            scoped.retain(|(server, _), _| server != name);
+        }
+        self.mcp_cfgs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+    }
+
+    /// 取一台用于本次调用的连接。
+    ///
+    /// 配了 `${workspace}` 的 server 按**会话工程根**各起一台（懒起、上限 `MAX_SCOPED_CLIENTS`）；
+    /// 其余 server 用启动时那台。这样工程根跟着会话走，不靠工具名前缀区分。
+    async fn client_for(
+        &self,
+        server: &str,
+        workspace: Option<&str>,
+    ) -> Result<Arc<McpClient>, String> {
+        let cfg = self
+            .mcp_cfgs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(server)
+            .cloned();
+        let scoped = cfg.as_ref().map(|c| is_workspace_scoped(&c.args)).unwrap_or(false);
+
+        if let (true, Some(ws)) = (scoped, workspace.map(str::trim).filter(|s| !s.is_empty())) {
+            let key = (server.to_string(), ws.to_string());
+            // 快路径：已就绪直接借出
+            if let Some(s) = self.mcp_scoped.read().await.get(&key) {
+                return Ok(s.client.clone());
+            }
+            let mut g = self.mcp_scoped.write().await;
+            // 双检：等锁期间别人可能已经起好了
+            if let Some(s) = g.get_mut(&key) {
+                s.last_used = Instant::now();
+                return Ok(s.client.clone());
+            }
+            let base = cfg.ok_or_else(|| format!("MCP server [{server}] 配置已丢失"))?;
+            let mut one = clone_cfg(&base);
+            one.args = expand_args(&base.args, Some(ws));
+            tracing::info!(server = %server, workspace = %ws, "按会话起 MCP 实例");
+            let client = Arc::new(
+                McpClient::connect(&one)
+                    .await
+                    .map_err(|e| format!("MCP server [{server}] 按工程 {ws} 启动失败: {e}"))?,
+            );
+            g.insert(
+                key,
+                ScopedClient {
+                    client: client.clone(),
+                    last_used: Instant::now(),
+                },
+            );
+            // 上限：淘汰最久未用的（drop 掉 Arc，子进程随后退出）
+            while g.len() > MAX_SCOPED_CLIENTS {
+                if let Some(oldest) = g
+                    .iter()
+                    .min_by_key(|(_, s)| s.last_used)
+                    .map(|(k, _)| k.clone())
+                {
+                    g.remove(&oldest);
+                    tracing::info!(server = %oldest.0, workspace = %oldest.1, "会话级 MCP 实例超出上限，已回收");
+                } else {
+                    break;
+                }
+            }
+            return Ok(client);
+        }
+
+        // 不具备会话级配置 / 拿不到工程根 ⇒ 用默认那台（行为与改造前一致）
+        if scoped && workspace.is_none() {
+            tracing::warn!(server = %server, "cfg 声明了 ${{workspace}} 但本次没有会话工程根，回落到默认实例");
+        }
+        self.mcp_clients
+            .read()
+            .await
+            .iter()
+            .find(|c| c.server_name == server)
+            .cloned()
+            .ok_or_else(|| format!("MCP server [{server}] 已断开"))
     }
 
     /// （原子工具直暴露·砍 submit 计划板）：导出全部注册工具定义（内建 + MCP）
@@ -488,6 +655,8 @@ impl Registry {
         args: Value,
         timeout: std::time::Duration,
         session_id: &str,
+        // 本次调用所属会话的工程根；配了 `${workspace}` 的 MCP server 照它挑实例
+        workspace: Option<&str>,
     ) -> ToolEnvelope {
         let start = Instant::now();
         // 工具结果缓存：同 session 同参 TTL 内重复调用直接返回缓存，
@@ -597,13 +766,11 @@ impl Registry {
                     }
                     Ok::<ToolEnvelope, String>(env)
                 }
-                Target::Mcp { server } => {
-                    let clients = self.mcp_clients.read().await;
-                    let client = clients
-                        .iter()
-                        .find(|c| c.server_name == *server)
-                        .ok_or_else(|| format!("MCP server [{server}] 已断开"))?;
-                    let result = client.call_tool(name, cleaned_args.clone()).await
+                Target::Mcp { server, remote } => {
+                    let client = self.client_for(server.as_str(), workspace).await?;
+                    // 必须用 `remote`（服务器那边的原名）：`name` 可能是消解冲突时加过
+                    // 前缀的视图名，发给服务器会被判成"没有这个工具"。
+                    let result = client.call_tool(remote.as_str(), cleaned_args.clone()).await
                         .map_err(|e| e.to_string())?;
                     // MCP 结果信封 → 统一 envelope
                     let is_error = result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);

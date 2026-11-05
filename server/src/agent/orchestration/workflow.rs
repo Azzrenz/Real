@@ -1530,7 +1530,18 @@ impl Loop<'_> {
             &args,
         );
         let timeout = std::time::Duration::from_secs(tsecs);
-        let call_fut = self.ctx.registry.call(&call_id, &tool, args.clone(), timeout, &self.session_id);
+        // 工程根跟着会话走：配了 `${workspace}` 的 MCP server（如 uif_*）按会话工程根挑实例，
+        // 作用域不再靠工具名前缀区分。没有工作区时传 None，回落默认实例。
+        let ws = self.workspace_root().await;
+        let ws_str = ws.to_string_lossy().to_string();
+        let call_fut = self.ctx.registry.call(
+            &call_id,
+            &tool,
+            args.clone(),
+            timeout,
+            &self.session_id,
+            Some(ws_str.as_str()),
+        );
         // running 先上屏，再挂 4s 心跳竞速（长任务 UI 有 elapsed 跳动；select 命中即 drop）
         self.emit_tool_running(&call_id, &tool, &args).await;
         let mut env = tokio::select! {
@@ -1573,7 +1584,14 @@ impl Loop<'_> {
                         env = self
                             .ctx
                             .registry
-                            .call(&call_id, &tool, args.clone(), timeout, &self.session_id)
+                            .call(
+                                &call_id,
+                                &tool,
+                                args.clone(),
+                                timeout,
+                                &self.session_id,
+                                Some(ws_str.as_str()),
+                            )
                             .await;
                         ok = !env.is_error;
                     }

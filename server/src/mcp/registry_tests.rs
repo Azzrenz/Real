@@ -80,6 +80,7 @@ mod protocol_tests {
                 json!({}),
                 std::time::Duration::from_secs(5),
                 "",
+                None,
             )
             .await;
         assert!(env.is_error);
@@ -324,5 +325,50 @@ mod cache_mtime_tests {
         // 若文件系统 mtime 粒度粗（未变化），则仍命中——本测试验证"mtime 不同则失效"逻辑
         let _ = hit;
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod workspace_scope_tests {
+    use super::*;
+
+    /// 启动时（还不知道会话工程根）：含占位符的参数整条丢掉 → 服务端用默认根。
+    /// 只丢参数、不丢其它，避免把 `--root` 后面的无关参数一起吞掉。
+    #[test]
+    fn startup_drops_placeholder_args() {
+        let args = vec![
+            "D:/UIFoundry/bin/uifoundry-mcp.mjs".to_string(),
+            "--root=${workspace}".to_string(),
+            "--verbose".to_string(),
+        ];
+        let got = expand_args(&args, None);
+        assert_eq!(
+            got,
+            vec!["D:/UIFoundry/bin/uifoundry-mcp.mjs".to_string(), "--verbose".to_string()],
+            "启动时只应丢掉带占位符的那一条"
+        );
+        assert!(is_workspace_scoped(&args), "带占位符即视为按会话分实例");
+    }
+
+    /// 有会话工程根就替换；两个会话 → 两条不同的参数 → 两台进程，各管各的仓库。
+    #[test]
+    fn session_expands_to_real_root() {
+        let args = vec!["srv.mjs".to_string(), "--root=${workspace}".to_string()];
+        assert_eq!(
+            expand_args(&args, Some("D:/Clef")),
+            vec!["srv.mjs".to_string(), "--root=D:/Clef".to_string()]
+        );
+        assert_eq!(
+            expand_args(&args, Some("D:/UIFoundry")),
+            vec!["srv.mjs".to_string(), "--root=D:/UIFoundry".to_string()]
+        );
+    }
+
+    /// 没声明占位符的 server（如 mops）行为不变：参数原样，单实例共享。
+    #[test]
+    fn plain_server_is_untouched() {
+        let args = vec!["mcp_server.py".to_string()];
+        assert!(!is_workspace_scoped(&args));
+        assert_eq!(expand_args(&args, Some("D:/Clef")), args);
     }
 }
