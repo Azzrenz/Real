@@ -52,9 +52,9 @@ export function applyToolEvent(ctx: ApplyCtx): void {
             // Never during a replay: loading a session re-applies its whole event log (`replay.ts`
             // sets `replaying[sessionId]`), and every past landed write would otherwise fire an
             // open -- that is the "restart / switch task and the dock pops out by itself" bug.
-            // Auto-open is a live-event courtesy; the user can still open the dock by hand.
+            // The round seq rides along so the dock opens at most one artifact per round.
             if (!get().replaying?.[sessionId]) {
-              autoOpenArtifact(sessionId, card.name, String(t.status ?? ''), card.path);
+              autoOpenArtifact(sessionId, live.seq, card.name, String(t.status ?? ''), card.path);
             }
             let idx = -1;
             if (sid) {

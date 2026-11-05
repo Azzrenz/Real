@@ -314,6 +314,7 @@ mod tests {
     /// 键必须是快照的绝对路径、`dir` 是它所在的 `.real` —— 与 `progress_index` 命令的读取端对齐。
     #[test]
     fn index_registration_points_the_panel_at_the_snapshot() {
+        let _g = env_guard();
         let ws = sandbox("index");
         let idx = ws.join("idx.json");
         std::env::set_var("REAL_PROGRESS_INDEX", &idx);
@@ -335,6 +336,14 @@ mod tests {
         assert!(row["mtime"].as_i64().unwrap_or(0) > 0, "mtime 供面板排序");
     }
 
+    /// `report()` 内部读进程级 `REAL_PROGRESS_INDEX`，而 cargo test 默认在同一个
+    /// 二进制里并排跑测试——一个测试 set 了 env，并发的另一个就会往同一个沙盒
+    /// idx.json 写（读到半截 → 写失败 → 断言落空）。碰 report 的测试共用这把锁串行。
+    fn env_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn sandbox(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("real-progress-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -350,6 +359,7 @@ mod tests {
     /// 起手 → 每轮 → 收尾：**一条活自始至终只占一条主条**，且字段按契约落盘。
     #[test]
     fn one_task_occupies_exactly_one_item() {
+        let _g = env_guard();
         let ws = sandbox("one-item");
         let tag = tag_for("abcdef1234567890");
         report(
@@ -383,6 +393,7 @@ mod tests {
     /// **别的活的条目一条都不能丢** —— agent 写盘时只能动自己那条。
     #[test]
     fn other_actors_items_survive_untouched() {
+        let _g = env_guard();
         let ws = sandbox("coexist");
         std::fs::create_dir_all(ws.join(".real")).unwrap();
         let preexisting = json!({
@@ -420,6 +431,7 @@ mod tests {
     /// `n_total = 0` + `pct = null` 是**有意为之**：面板据此画不定态条纹。
     #[test]
     fn running_state_is_indeterminate_not_a_fake_percentage() {
+        let _g = env_guard();
         let ws = sandbox("indet");
         report(
             &ws,
@@ -436,6 +448,7 @@ mod tests {
     /// 坏文件 / 空文件都要能起来：宁可少画，不能崩。
     #[test]
     fn corrupted_snapshot_is_rebuilt_not_fatal() {
+        let _g = env_guard();
         let ws = sandbox("corrupt");
         std::fs::create_dir_all(ws.join(".real")).unwrap();
         std::fs::write(ws.join(".real").join("progress.json"), b"{ not json").unwrap();
@@ -451,6 +464,7 @@ mod tests {
     /// 标签只用会话前 8 位：同一会话重跑**覆盖**自己那条，不堆积。
     #[test]
     fn repeated_runs_under_same_session_overwrite() {
+        let _g = env_guard();
         let ws = sandbox("rerun");
         let tag = tag_for("same-session-id-0001");
         for _ in 0..5 {

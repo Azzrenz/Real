@@ -434,8 +434,31 @@ pub(crate) fn parse_read_args(arguments: &str) -> Option<(String, String)> {
 }
 
 /// 统一输出形态视图：输出条目 → (call_id, 序列化字节数)
-pub(crate) fn output_view(it: &InputItem) -> Option<(String, usize)> {
+/// 取一条输出的正文（两种承载形态都认）。
+fn output_text(it: &InputItem) -> Option<String> {
     match it {
+        InputItem::FunctionCallOutput { output, .. } => Some(output.clone()),
+        InputItem::Raw(v) => v
+            .get("output")
+            .and_then(|o| o.as_str())
+            .map(|s| s.to_string()),
+        _ => None,
+    }
+}
+
+/// 这条输出还是不是**原文**：占位文案一律不算。
+///
+/// 判「锚点是否还活着」只能认标记 —— 认体积会把小文件（<阈值）误判成占位，
+/// 也会让阈值随文案长度漂移。
+fn output_is_original(text: &str) -> bool {
+    use crate::agent::history::item::{ARCHIVED_MARK, CONDENSED_MARK, ROLLED_MARK};
+    const DEDUP_MARK: &str = "重复读取已略";
+    ![ARCHIVED_MARK, ROLLED_MARK, CONDENSED_MARK, DEDUP_MARK]
+        .iter()
+        .any(|m| text.contains(m))
+}
+
+pub(crate) fn output_view(it: &InputItem) -> Option<(String, usize)> {    match it {
         InputItem::FunctionCallOutput { call_id, output } => {
             Some((call_id.clone(), output.len()))
         }
@@ -523,7 +546,17 @@ pub(crate) fn dedup_reads_in_task(items: &mut Vec<InputItem>, min_saved: usize) 
         if let Some((cid, bytes)) = output_view(it) {
             if let Some((p, _)) = read_calls.get(&cid) {
                 if let Some(anchor) = last_full.get(p) {
-                    if i < *anchor {
+                    // 锚点必须**仍是原文**才能拿它替换前面的读取。
+                    // 否则会出现：锚点已被归档/滚动压缩成占位，前面的读取照样被换成
+                    // 「以最近一次 full 读取为准，已在本回合历史中」——可那份全文早已退场，
+                    // 模型想再看一眼却被拒，只能凭记忆改代码。
+                    //
+                    // 判据认**占位标记**，不认体积：早先用「≥800 字节」既让小文件
+                    // （<800 字节）永远不去重，又把文案长度和阈值绑成两套口径。
+                    let anchor_alive = output_text(&items[*anchor])
+                        .map(|t| output_is_original(&t))
+                        .unwrap_or(false);
+                    if anchor_alive && i < *anchor {
                         candidates.push((i, p.clone()));
                         candidate_bytes += bytes;
                     }

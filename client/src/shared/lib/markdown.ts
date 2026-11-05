@@ -105,8 +105,17 @@ const WIN_PATH = String.raw`(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)${PATH_BODY}+
 /** POSIX, and the same idea one level down: the leading slash must not follow `:` or `/`, so a URL */
 const POSIX_PATH = String.raw`(?<![:\/\w])\/${PATH_SEG}+(?:\/${PATH_SEG}+)*`;
 
-/** Glob form of the two above, for splitting a text node into path / non-path pieces. */
-const PATH_RE = `${WIN_PATH}|${POSIX_PATH}`;
+/** 认得出是什么文件的扩展名。相对路径**只有**在这种时候才标成可点：
+ *  模型正文里写的大多是 `spec/waves.sketch.json` 这种写法，而判据一旦放宽到
+ *  「只要有斜杠」，`and/or`、`src/features` 这类普通词也会变成链接。 */
+const FILE_EXT = String.raw`png|jpe?g|gif|webp|bmp|svg|ico|avif|pdf|md|docx?|xlsx?|pptx?|csv|tsv|jsonl?|ya?ml|toml|xml|html?|css|scss|less|rs|py|tsx?|jsx?|mjs|cjs|vue|svelte|go|java|c|h|cpp|hpp|cs|rb|php|swift|kt|sql|sh|bat|ps1|txt|log|zip|mp4|mov`;
+
+/** 相对工程路径：至少一级目录 + 已知扩展名，且前面不能紧贴字母 / 斜杠 / 冒号 / 点
+ *  （点是为了挡掉 URL 的 `example.com/a/b.png` —— 否则只截到 `com/a/b.png`）。 */
+const REL_PATH = String.raw`(?<![\w:\/\\.-])(?:[\w.@+-]+[\/\\])+[\w.@+-]+\.(?:${FILE_EXT})(?![\w])`;
+
+/** Glob form of the paths above, for splitting a text node into path / non-path pieces. */
+const PATH_RE = `${WIN_PATH}|${POSIX_PATH}|${REL_PATH}`;
 
 /** Punctuation that may trail a match. `.` and `)` cannot be excluded from the body because real */
 const TRAILING_PUNCT = /[.,;:!?、，。；：！？)\]）】》"'“”‘’`]+$/;
@@ -125,7 +134,9 @@ export function looksLikePath(value: string): boolean {
   if (v.length < 4) return false;
   if (/^[A-Za-z]:[\\/]/.test(v)) return true;
   if (/^\\\\[^\\/]+[\\/]/.test(v)) return true;
-  return /^\/(?:[\w.@+~%-]+\/)+/.test(v);
+  if (/^\/(?:[\w.@+~%-]+\/)+/.test(v)) return true;
+  // 相对工程路径：`spec/waves.sketch.json` —— 至少一级目录 + 认得出的扩展名
+  return new RegExp(String.raw`^(?:[\w.@+-]+[\/\\])+[\w.@+-]+\.(?:${FILE_EXT})$`).test(v);
 }
 
 /**
