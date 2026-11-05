@@ -42,8 +42,41 @@ export type IconName =
   | 'thumb-up'
   | 'alert'
   | 'history'
+  | 'code'
+  | 'image'
+  | 'sheet'
+  | 'data'
 
 const PATHS: Record<IconName, ReactNode> = {
+  /* 文件类型用的四个 glyph：代码 / 图片 / 表格 / 数据。
+     线宽与其它图标一致（1.8，24 网格），所以和全站图标看起来是一套。 */
+  code: (
+    <>
+      <polyline points="8 7 4 12 8 17" />
+      <polyline points="16 7 20 12 16 17" />
+      <line x1="13.5" y1="5" x2="10.5" y2="19" />
+    </>
+  ),
+  image: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.4" />
+      <path d="M4 17.5l4.6-4.6a2 2 0 0 1 2.8 0L16 17.5" />
+    </>
+  ),
+  sheet: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <line x1="3" y1="9.5" x2="21" y2="9.5" />
+      <line x1="9.5" y1="9.5" x2="9.5" y2="20" />
+    </>
+  ),
+  data: (
+    <>
+      <path d="M9 4.5c-2.2 0-3.4 1.1-3.4 3.2v1.6c0 1.6-1 2.4-2.1 2.7 1.1.3 2.1 1.1 2.1 2.7v1.6c0 2.1 1.2 3.2 3.4 3.2" />
+      <path d="M15 4.5c2.2 0 3.4 1.1 3.4 3.2v1.6c0 1.6 1 2.4 2.1 2.7-1.1.3-2.1 1.1-2.1 2.7v1.6c0 2.1-1.2 3.2-3.4 3.2" />
+    </>
+  ),
   history: (
     <>
       <path d="M3 3v5h5" />

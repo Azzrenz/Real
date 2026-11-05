@@ -18,6 +18,7 @@ import { USE_DEEPTHINK_V2 } from '../config';
 import { ThinkRowView } from './ThinkRowLegacy';
 import { NarrationLine } from './NarrationLine';
 import { CostLine } from './CostLine';
+import { InlineArtifacts } from './InlineArtifacts';
 import { isBalanceError, PayErrorCard } from './PayErrorCard';
 import { EvolutionCardView } from './EvolutionCardView';
 import { UserBubbleText } from './UserBubbleText';
@@ -344,6 +345,8 @@ export const AssistantRound = memo(function AssistantRound({
           />
         )
       )}
+      {/* 本轮产物：跟在正文之后、附注之前。位置就是"读完了，东西在这"。 */}
+      {!live && round.answer && <InlineArtifacts nodes={round.nodes} />}
       {showFoot && (
         <div className="unit-foot">
           {round.answer && (

@@ -43,12 +43,20 @@ function recallWidth(): number {
   }
 }
 
+/** 侧栏当前页。放进 store 是为了让**消息里的产物块**能把侧栏直接翻到「产物」——
+ *  页签原来是 DockPanel 的局部 state，外面够不着。 */
+export type DockTab = 'files' | 'task' | 'artifacts';
+
 interface DockPanelState {
   open: boolean;
+  tab: DockTab;
   path: string | null;
   files: string[];
   width: number;
   setOpen: (v: boolean) => void;
+  setTab: (t: DockTab) => void;
+  /** 打开侧栏并翻到「产物」——消息末尾那个"查看全部"走这里 */
+  openArtifacts: () => void;
   toggle: () => void;
   openFile: (p: string) => void;
   selectFile: (p: string) => void;
@@ -58,10 +66,13 @@ interface DockPanelState {
 
 export const useDockPanel = create<DockPanelState>()((set, get) => ({
   open: false,
+  tab: 'files',
   path: null,
   files: [],
   width: recallWidth(),
   setOpen: (v) => set({ open: v }),
+  setTab: (t) => set({ tab: t }),
+  openArtifacts: () => set({ open: true, tab: 'artifacts', path: null }),
   toggle: () => set((s) => ({ open: !s.open })),
   openFile: (p) =>
     set((s) => ({

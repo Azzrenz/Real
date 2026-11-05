@@ -1,4 +1,15 @@
+/* 文件类型色标 —— **唯一的映射处**。
+ *
+ * 一份 `data-ext` 同时驱动两种外观：
+ *   .file-dot   列表里的 5px 小圆点
+ *   .file-icon  卡片里的类型图标（图标形状由 shared/ui/FileIcon.tsx 决定）
+ * 所以"同名文件在列表和卡片里颜色不一样"这种错永远不会发生。
+ */
 
+.file-dot,
+.file-icon {
+  --tone: var(--faint);
+}
 
 .file-dot {
   flex-shrink: 0;
@@ -6,33 +17,100 @@
   height: 5px;
   margin: 0 2px;
   border-radius: 50%;
-  background: var(--faint);
+  background: var(--tone);
 }
-.file-dot[data-ext='ts'],
-.file-dot[data-ext='tsx'],
-.file-dot[data-ext='js'],
-.file-dot[data-ext='jsx'],
-.file-dot[data-ext='py'] {
-  background: var(--hl-func);
+
+.file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 8px;
+  color: var(--tone);
+  background: var(--hover-soft);
 }
-.file-dot[data-ext='rs'] { background: var(--hl-type); }
-.file-dot[data-ext='css'],
-.file-dot[data-ext='scss'],
-.file-dot[data-ext='less'] {
-  background: var(--hl-keyword);
+.file-icon--bare { background: none; }
+
+/* ── 代码 ── */
+:is(.file-dot, .file-icon)[data-ext='ts'],
+:is(.file-dot, .file-icon)[data-ext='tsx'],
+:is(.file-dot, .file-icon)[data-ext='js'],
+:is(.file-dot, .file-icon)[data-ext='jsx'],
+:is(.file-dot, .file-icon)[data-ext='mjs'],
+:is(.file-dot, .file-icon)[data-ext='cjs'],
+:is(.file-dot, .file-icon)[data-ext='vue'],
+:is(.file-dot, .file-icon)[data-ext='svelte'],
+:is(.file-dot, .file-icon)[data-ext='py'],
+:is(.file-dot, .file-icon)[data-ext='go'],
+:is(.file-dot, .file-icon)[data-ext='java'],
+:is(.file-dot, .file-icon)[data-ext='c'],
+:is(.file-dot, .file-icon)[data-ext='h'],
+:is(.file-dot, .file-icon)[data-ext='cpp'],
+:is(.file-dot, .file-icon)[data-ext='hpp'],
+:is(.file-dot, .file-icon)[data-ext='cs'],
+:is(.file-dot, .file-icon)[data-ext='rb'],
+:is(.file-dot, .file-icon)[data-ext='php'],
+:is(.file-dot, .file-icon)[data-ext='swift'],
+:is(.file-dot, .file-icon)[data-ext='kt'],
+:is(.file-dot, .file-icon)[data-ext='sql'] {
+  --tone: var(--hl-func);
 }
-.file-dot[data-ext='html'],
-.file-dot[data-ext='htm'],
-.file-dot[data-ext='xml'] {
-  background: var(--hl-string);
+:is(.file-dot, .file-icon)[data-ext='rs'] { --tone: var(--hl-type); }
+:is(.file-dot, .file-icon)[data-ext='css'],
+:is(.file-dot, .file-icon)[data-ext='scss'],
+:is(.file-dot, .file-icon)[data-ext='less'] {
+  --tone: var(--hl-keyword);
 }
-.file-dot[data-ext='json'],
-.file-dot[data-ext='toml'],
-.file-dot[data-ext='yaml'],
-.file-dot[data-ext='yml'] {
-  background: var(--hl-number);
+
+/* ── 标记 / 网页 ── */
+:is(.file-dot, .file-icon)[data-ext='html'],
+:is(.file-dot, .file-icon)[data-ext='htm'],
+:is(.file-dot, .file-icon)[data-ext='xml'] {
+  --tone: var(--hl-string);
 }
-.file-dot[data-ext='md'],
-.file-dot[data-ext='markdown'] { background: var(--hl-comment); }
-.file-dot[data-ext='sh'],
-.file-dot[data-ext='bash'] { background: var(--ok); }
+
+/* ── 数据 ── */
+:is(.file-dot, .file-icon)[data-ext='json'],
+:is(.file-dot, .file-icon)[data-ext='jsonl'],
+:is(.file-dot, .file-icon)[data-ext='toml'],
+:is(.file-dot, .file-icon)[data-ext='yaml'],
+:is(.file-dot, .file-icon)[data-ext='yml'],
+:is(.file-dot, .file-icon)[data-ext='ini'],
+:is(.file-dot, .file-icon)[data-ext='env'] {
+  --tone: var(--hl-number);
+}
+
+/* ── 文档 ── */
+:is(.file-dot, .file-icon)[data-ext='md'],
+:is(.file-dot, .file-icon)[data-ext='markdown'] { --tone: var(--hl-comment); }
+:is(.file-dot, .file-icon)[data-ext='pdf'] { --tone: var(--err); }
+
+/* ── 表格 ── */
+:is(.file-dot, .file-icon)[data-ext='csv'],
+:is(.file-dot, .file-icon)[data-ext='tsv'],
+:is(.file-dot, .file-icon)[data-ext='xls'],
+:is(.file-dot, .file-icon)[data-ext='xlsx'],
+:is(.file-dot, .file-icon)[data-ext='ods'] {
+  --tone: var(--ok);
+}
+
+/* ── 脚本 ── */
+:is(.file-dot, .file-icon)[data-ext='sh'],
+:is(.file-dot, .file-icon)[data-ext='bash'],
+:is(.file-dot, .file-icon)[data-ext='bat'],
+:is(.file-dot, .file-icon)[data-ext='ps1'] {
+  --tone: var(--ok);
+}
+
+/* ── 图片 ── */
+:is(.file-dot, .file-icon)[data-ext='png'],
+:is(.file-dot, .file-icon)[data-ext='jpg'],
+:is(.file-dot, .file-icon)[data-ext='jpeg'],
+:is(.file-dot, .file-icon)[data-ext='gif'],
+:is(.file-dot, .file-icon)[data-ext='webp'],
+:is(.file-dot, .file-icon)[data-ext='avif'],
+:is(.file-dot, .file-icon)[data-ext='bmp'],
+:is(.file-dot, .file-icon)[data-ext='ico'],
+:is(.file-dot, .file-icon)[data-ext='svg'] {
+  --tone: var(--hl-string);
+}
