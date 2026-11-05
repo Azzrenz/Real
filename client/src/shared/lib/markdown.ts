@@ -35,7 +35,10 @@ function normalizeBlockBoundaries(text: string): string {
     .replace(/([^\n])\n(#{1,6}\s)/g, '$1\n\n$2')
     .replace(/([^\n])\n(\s*[-*+]\s)/g, '$1\n\n$2')
     .replace(/([^\n])\n(\s*\d+[.)、]\s)/g, '$1\n\n$2')
-    .replace(/([\u4e00-\u9fa5])\s*(\d{1,2}[.、)）](?!\d))/g, '$1\n$2');
+    .replace(/([\u4e00-\u9fa5])\s*(\d{1,2}[.、)）](?!\d))/g, '$1\n$2')
+    // 行首加粗小标题（`**IR 层**：`）前补空行：模型常用单换行分点，而单换行只换行不分段，
+    // 几个小标题会贴成一坨；补成空行后 marked 才切成独立段落，段间距才出来。
+    .replace(/([^\n])\n(\*\*[^*\n]{1,40}\*\*\s*[：:])/g, '$1\n\n$2');
 }
 
 export function renderMarkdown(content: string): string {
