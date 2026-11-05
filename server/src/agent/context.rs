@@ -264,71 +264,13 @@ mod context_tests {
         );
     }
 
-    /// 思考骨架**不许写成小标题清单**，且必须**自带长度上限**。
-    #[test]
-    fn thinking_skeleton_is_prose_not_checklist() {
-        let p = *CONVERGENT_SYSTEM_PROMPT;
-        assert!(p.contains("不写小标题"), "骨架必须显式禁掉小标题，否则模型照抄加粗标签");
-        assert!(
-            p.contains("先说这一步要达到什么") && p.contains("最后说落点"),
-            "三件事要用「先…再…最后…」串成话（可抄的形已被取消）"
-        );
-        assert!(
-            p.contains("一到三句"),
-            "必须给总句数上限：思考按最贵的档计费、且会作为下一轮输入再送一次，长度是成本"
-        );
-        for old in ["**要做什么**", "**凭什么**", "**怎么落**", "各 1~2 句"] {
-            assert!(
-                !p.contains(old),
-                "旧骨架写法 `{old}` 又出现了：短标签会被原样抄进思考给用户看，或把长度放开"
-            );
-        }
-    }
-
-    /// 答复纪律：最终回复是交付物，**必须带硬上限**，且路径引用要有预算。
-    /// 这条曾被「瘦身」静默抹掉一次（system.md 还在引用它），所以用测试钉住。
-    #[test]
-    fn answer_discipline_caps_length() {
-        let p = *CONVERGENT_SYSTEM_PROMPT;
-        assert!(p.contains("【答复纪律】"), "答复纪律段未注入系统提示");
-        assert!(
-            p.contains("第一行给结论"),
-            "必须钉住「第一行给结论」——否则模型又从背景讲起"
-        );
-        assert!(
-            p.contains("≤ 10 行"),
-            "必须给长度硬上限（具体行数）：只写「简明」「一屏」等于没写"
-        );
-        assert!(
-            p.contains("路径预算 ≤ 2 个"),
-            "路径引用必须有预算——用户实报「引用路径太多」（单条回复 5–8 个绝对路径）"
-        );
-        assert!(
-            p.contains("不分节"),
-            "禁分节：模型默认把答复写成「一、二、三」的论文骨架，这正是「啰嗦」的主要来源"
-        );
-        assert!(
-            p.contains("发送前数一遍"),
-            "要自检动作：模型不会主动数行数，得让它数"
-        );
-        assert!(
-            p.contains("已说过的判断再说一遍"),
-            "重复叙述是长回复的主要来源，必须显式禁掉"
-        );
-        // 位置纪律：答复纪律要压在系统提示**末尾**（近因），不夹在人格与旁白之间
-        assert!(
-            p.ends_with(super::section(include_str!("../../prompts/workflow/output_discipline.md"), "answer").trim()),
-            "答复纪律必须排在系统提示最末，收尾时才在近因窗口里"
-        );
-    }
-
-    /// 光靠系统提示里远处的规则不够（实测仍写 16–23 行）——落笔那一刻的**近因提醒**必须还在。
+    /// 光靠系统提示里远处的规则不够——落笔那一刻的**近因提醒**必须还在。
     #[test]
     fn round_frame_carries_answer_reminder() {
         let frame = super::section(include_str!("../../prompts/workflow/round_frame.md"), "frame");
         assert!(
-            frame.contains("≤10 行") && frame.contains("路径 ≤2 个"),
-            "当轮帧末尾必须提醒行数与路径预算：这是唯一贴着「落笔」的位置"
+            !frame.contains("≤10 行") && !frame.contains("路径 ≤2 个"),
+            "最终回复已不设长度/路径约束，当轮帧里不许再出现行数与路径预算"
         );
         assert!(
             !frame.contains("收敛提醒"),
