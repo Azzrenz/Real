@@ -195,24 +195,20 @@ mod context_tests {
             n.contains("reason` 是工具行的") || n.contains("归工具调用的 `reason`"),
             "开场条必须与 §四 分工对齐：意图归 reason 标题，旁白只说看到什么、因此怎么走"
         );
-        assert!(
-            n.contains("与「同批发齐」共存"),
-            "必须给「一轮发多个调用」时的旁白写法——否则同批发齐会把旁白的位置挤没"
-        );
     }
 
-    /// 旁白是**每轮义务**，不是有心情才写：模型把它当可选后，133 个工具轮里只有 4 轮开口。
+    /// 旁白是**可选的**：想写就写，不想写就不写（用户明确要求放开，2026-11-05）。
+    /// 代价要知道：早先实测放开后 133 个工具轮里只有 4 轮开口，才把它写成「每轮义务」；
+    /// 现在按用户要求退回可选，靠「有判断就写」的引导，不靠强制。
     #[test]
-    fn narration_is_a_per_round_obligation() {
+    fn narration_is_optional_not_a_per_round_obligation() {
         let n = section(include_str!("../../prompts/workflow/narration.md"), "narration");
-        assert!(n.contains("每轮都要有"), "必须写成义务：{n}");
+        assert!(n.contains("想写就写"), "旁白必须写成自愿：{n}");
+        assert!(n.contains("不想写就不写"), "不能残留在「每轮必须」的口径：{n}");
+        assert!(!n.contains("每轮都要有"), "「每轮都要有」的义务必须撤掉");
         assert!(
-            n.contains("用户看不到工具参数"),
-            "要给理由（用户只看得到这两句），否则模型认为不发一言也不影响交付"
-        );
-        assert!(
-            n.contains("不能顶替旁白"),
-            "reason 顶替旁白是最常见的省事方式，必须点名禁掉"
+            !n.contains("每轮至少一条"),
+            "「每轮至少一条旁白」的强制必须撤掉"
         );
     }
 
