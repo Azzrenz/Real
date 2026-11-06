@@ -2077,7 +2077,7 @@ impl Loop<'_> {
             }
             match &wt_writes {
                 Some(v) if v.is_empty() => lines.push(
-                    "- 自上次检查以来，工作树没有源码文件被写入（脚本改动也算）".to_string(),
+                    "- 自上次检查以来，工作区内的源码类文件（rs/ts/js/py/go/json/md 等，跳过 target/node_modules/dist）mtime 均未更新。若你这轮改的是其它类型、或文件在工作区外，这条不适用——不等于「没写成功」。".to_string(),
                 ),
                 Some(v) => lines.push(format!(
                     "- 工作树近期被写入的文件：{}",
