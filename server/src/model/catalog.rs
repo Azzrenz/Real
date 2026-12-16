@@ -13,7 +13,14 @@ pub struct ModelSpec {
     /// 人读显示名（界面下拉/日志/错误提示用）。
     #[serde(default)]
     pub label: Option<String>,
+    /// 一句话简介（模型菜单悬停卡标题下那行灰字）；缺省 = 不显示。
+    /// 写进档案即生效，不用改代码：`providers/<id>.json` → models[] → desc。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
     pub max_output_tokens: u32,
+    /// 上下文窗口（token）。0 = 未知。界面展示与压缩阈值参考用，不参与路由。
+    #[serde(default)]
+    pub context_window: u32,
 }
 
 impl ModelSpec {
@@ -325,13 +332,17 @@ fn builtin_models(provider_id: &str) -> Vec<ModelSpec> {
             ModelSpec {
                 id: "deepseek-flash".into(),
                 label: Some("DeepSeek V4.1 Flash".into()),
+                desc: None,
                 max_output_tokens: 384_000,
+                context_window: 1_048_576,
             },
         ],
         "glm" => vec![ModelSpec {
             id: "glm-5.3-flash".into(),
             label: Some("GLM 5.3 Flash".into()),
+            desc: None,
             max_output_tokens: 131_072,
+            context_window: 1_048_576,
         }],
         _ => vec![],
     }

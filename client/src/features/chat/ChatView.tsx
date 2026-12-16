@@ -5,8 +5,12 @@ import { eventsApi, SSE_BASE_URL } from '../../services/domains/events';
 import { needsSseTicket, sseTicketQuery } from './lib/sseTicket';
 import { useAuthStore } from '../auth/store/authStore';
 import { useChatStore, feedEvent, type Round } from './store/chatStore';
+import { useComposerInput } from './store/composerInputStore';
 import { useSessionStore } from '../sessions/store/sessionStore';
 import { useToastStore } from '../../shared/store/toastStore';
+import { useLightbox } from '../../shared/store/lightboxStore';
+import { MAX_ATTACHMENTS } from './lib/attachments';
+import { useShotStore } from '../../shared/store/shotStore';
 import { Icon } from '../../shared/ui/icons';
 import { useT } from '../../shared/i18n';
 import { SkillDialog } from '../../app/SkillDialog';
@@ -23,7 +27,7 @@ import {
   toPayload,
   type Attachment,
 } from './lib/attachments';
-import { useDraftSaver, readDraft, clearDraft, takeStaleDraft } from './hooks/useDraft';
+import { useDraftSaver, readDraft, writeDraft, clearDraft, takeStaleDraft } from './hooks/useDraft';
 import { useChatScroll } from './hooks/useChatScroll';
 import { fmtTime } from '../../shared/lib/format';
 import { CopyButton } from '../../shared/ui/CopyButton';
@@ -92,6 +96,13 @@ export function ChatView({ sessionId }: Props) {
   const [sending, setSending] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // 快捷键截的图：新任务页由 App 取走，这里只取会话里的（currentId 存在时才会挂载）。
+  const shots = useShotStore((st) => st.shots);
+  useEffect(() => {
+    if (shots.length === 0) return;
+    const batch = useShotStore.getState().take();
+    setAttachments((prev) => [...prev, ...batch].slice(0, MAX_ATTACHMENTS));
+  }, [shots]);
   // 已挂技能跨会话常驻（见 readPickedSkill）：加载一次就一直生效，直到用户点 × 移除。
   const [pickedSkill, setPickedSkill] = useState<string[]>(() => readPickedSkill());
   const [phaseHint, setPhaseHint] = useState('正在准备…');
@@ -226,6 +237,16 @@ export function ChatView({ sessionId }: Props) {
  // no full 200-round re-replay. Without a cache: one-time full rebuild.
   useDraftSaver(sessionId, input, attachments);
 
+  // 结果区 → 输入框：用户在结果区点"添加到对话"，这里把引用塞回输入框并聚焦。
+  const composerRequest = useComposerInput((s) => s.pending);
+  useEffect(() => {
+    if (!composerRequest) return;
+    useComposerInput.getState().clear();
+    const text = composerRequest.text;
+    setInput((cur) => (cur.trim() ? `${cur.replace(/\s+$/, '')}\n${text}` : text));
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [composerRequest]);
+
   /** Set when a first line arrived from the start page, so the send effect knows to fire it. */
   const autoSendRef = useRef(false);
 
@@ -293,10 +314,12 @@ export function ChatView({ sessionId }: Props) {
     );
   }, [detail, sessionId]);
 
-  /** 任务运行中带附件的那条消息：暂存在这里，busy 落回后自动发出（见下方 effect）。 */
-  const queuedSendRef = useRef<{ text: string; atts: Attachment[] } | null>(null);
+  /** 任务运行中带附件的那条消息：暂存在这里，busy 落回后自动发出（见下方 effect）。
+   *  input 是用户**原样打的字**（text 里可能带 /skill 前缀），失败回滚时要还原它。 */
+  const queuedSendRef = useRef<{ text: string; atts: Attachment[]; input: string } | null>(null);
 
-  const submitChat = async (content: string, atts: Attachment[] = []) => {
+  /** 返回是否真的发出去了：调用方据此决定要不要把文字和附件还给输入框。 */
+  const submitChat = async (content: string, atts: Attachment[] = []): Promise<boolean> => {
     setSending(true);
     let runId = '';
     try {
@@ -305,7 +328,7 @@ export function ChatView({ sessionId }: Props) {
     } catch (e) {
       useToastStore.getState().show((e as Error).message, 'error');
       setSending(false);
-      return;
+      return false;
     }
     useSessionStore.getState().appendLocalMessage(
       sessionId,
@@ -318,10 +341,10 @@ export function ChatView({ sessionId }: Props) {
     closeEvents();
     startEvents(sessionId);
     void refreshDetail({ force: true });
-    pendingPinRef.current = true;
-    pinHeldRef.current = true;
-    stickRef.current = false;
+    // 本轮发送：新提问锚到视口上方 1/3（内容短时尾部留白补齐），之后一直贴底跟随
+    requestAnchor();
     setSending(false);
+    return true;
   };
 
   const send = async () => {
@@ -340,7 +363,7 @@ export function ChatView({ sessionId }: Props) {
         // "带图的消息永远发不出去，只能发文字"（连续两次反馈的现场）。
         // 现在连文带图一起**排队**，本轮一结束自动原样发出（见下方 queuedSend effect）。
         // 先接管输入框：消息已存进队列，留着草稿只会让人以为没发出去而重复发送。
-        queuedSendRef.current = { text, atts: attachments };
+        queuedSendRef.current = { text, atts: attachments, input };
         setInput('');
         setAttachments([]);
         // 技能常驻：排队发送也不清空，下一轮仍带着它
@@ -358,7 +381,15 @@ export function ChatView({ sessionId }: Props) {
         return;
       }
       try {
-        await chatApi.interject(sessionId, text, 'append');
+        const res = await chatApi.interject(sessionId, text, 'append');
+        // 后端其实已经跑完了（界面 busy 晚一拍）：没有 workflow 会来消费这条插话，
+        // 直接当普通新消息发送、开新一轮 —— 而不是让它烂在队列里被下次发送作废。
+        if (res && res.running === false) {
+          setInput('');
+          const ok = await submitChat(text, []);
+          if (!ok) setInput(input);
+          return;
+        }
         useToastStore.getState().show(t('插话已入队：下一轮边界生效，气泡将出现在插入点'), 'ok');
         setInput('');
       } catch (e) {
@@ -367,12 +398,52 @@ export function ChatView({ sessionId }: Props) {
       return;
     }
     const atts = attachments;
+    const typed = input;
     setInput('');
     setAttachments([]);
     // 技能常驻：发送后不清空，下次不用再点（用户诉求：加载一次就一直挂着）
     clearDraft(sessionId);
     setPhaseHint(atts.length > 0 ? '正在读取附件…' : '正在准备…');
-    await submitChat(text, atts);
+    const ok = await submitChat(text, atts);
+    if (!ok) {
+      // 发送失败：图必须留在聊天框里，用户补一句话就能重发；以前这里先清空再请求，
+      // 后端一报错图片就凭空消失（2026-12-14 反馈）。立即写草稿，重载也不丢。
+      setInput(typed);
+      setAttachments(atts);
+      writeDraft(sessionId, typed, atts);
+    }
+  };
+
+  const sendVoiceText = async (text: string) => {
+    const raw = text.trim();
+    if (!raw) return;
+    const prefix = pickedSkill.map((n) => `/${n}`).join(' ');
+    const full = prefix ? `${prefix} ${raw}` : raw;
+    if (busy) {
+      try {
+        const res = await chatApi.interject(sessionId, full, 'append');
+        if (res && res.running === false) {
+          const ok = await submitChat(full, []);
+          if (!ok) setInput(raw);
+          return;
+        }
+        useToastStore.getState().show(t('插话已入队：下一轮边界生效，气泡将出现在插入点'), 'ok');
+      } catch (e) {
+        useToastStore.getState().show((e as Error).message, 'error');
+      }
+      return;
+    }
+    const atts = attachments;
+    setInput('');
+    setAttachments([]);
+    clearDraft(sessionId);
+    setPhaseHint(atts.length > 0 ? '正在读取附件…' : '正在准备…');
+    const ok = await submitChat(full, atts);
+    if (!ok) {
+      setInput(raw);
+      setAttachments(atts);
+      writeDraft(sessionId, raw, atts);
+    }
   };
 
   // 排队发送：任务运行期间带附件的那条消息，等 busy 落回 false 后自动原样发出。
@@ -384,8 +455,13 @@ export function ChatView({ sessionId }: Props) {
     const q = queuedSendRef.current;
     if (!q) return;
     queuedSendRef.current = null;
-    void submitChatRef.current(q.text, q.atts);
-  }, [busy, sending]);
+    void submitChatRef.current(q.text, q.atts).then((ok) => {
+      if (ok) return;
+      setInput(q.input);
+      setAttachments(q.atts);
+      writeDraft(sessionId, q.input, q.atts);
+    });
+  }, [busy, sending, sessionId]);
 
  // Real regeneration: resend the latest user message as a new round.
   const regenerate = async () => {
@@ -405,14 +481,7 @@ export function ChatView({ sessionId }: Props) {
 
   const cancel = async () => {
     useChatStore.getState().archiveLive(sessionId, 'cancelled');
-    pinHeldRef.current = false;
-    pendingPinRef.current = false;
-    stickRef.current = true;
-    clearPinPad();
-    requestAnimationFrame(() => {
-      const el = bodyRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
+    jumpToBottom(true);
     closeEvents();
     try {
       await chatApi.cancel(sessionId);
@@ -562,9 +631,7 @@ export function ChatView({ sessionId }: Props) {
 
   const {
     stickRef,
-    pinHeldRef,
-    pendingPinRef,
-    clearPinPad,
+    requestAnchor,
     renderStart,
     visibleItems,
     loadEarlier,
@@ -690,7 +757,7 @@ export function ChatView({ sessionId }: Props) {
               onClick={loadEarlier}
               aria-label={t('加载更早记录')}
             >
-              {t('↑ 更早记录（{n} 条）· 点击或滚到顶部加载', { n: renderStart })}
+              {t('↑ 更早记录（{n} 条）· 点击加载', { n: renderStart })}
             </button>
           )}
           {visibleItems.map((it, idx) => {
@@ -730,22 +797,42 @@ export function ChatView({ sessionId }: Props) {
                   ) : (
                     <div className="msg msg-user"><UserBubbleText text={localUserOf(m.content)} /></div>
                   )}
-                  {(attachByMsg[m.id]?.length ?? 0) > 0 && (
-                    <div className="msg-attach-row">
-                      {attachByMsg[m.id].map((a) => (
-                        <span className="msg-attach-chip" key={a.id} title={a.name}>
-                          {a.kind === 'image' && a.dataUrl ? (
-                            <img className="msg-attach-img" src={a.dataUrl} alt={a.name} />
-                          ) : (
-                            <span className="msg-attach-file">
-                              <Icon name="doc" size={13} />
+                  {(attachByMsg[m.id]?.length ?? 0) > 0 && (() => {
+                    const atts = attachByMsg[m.id];
+                    // 同一消息里的图放一个队列：点开一张能左右翻其余几张。
+                    const imgs = atts.filter((a) => a.kind === 'image' && !!a.dataUrl);
+                    return (
+                      <div className="msg-attach-row">
+                        {atts.map((a) => {
+                          const zoomable = a.kind === 'image' && !!a.dataUrl;
+                          return (
+                            <span className="msg-attach-chip" key={a.id} title={a.name}>
+                              {zoomable ? (
+                                <button
+                                  type="button"
+                                  className="msg-attach-thumb"
+                                  aria-label={t('查看大图：{name}', { name: a.name })}
+                                  onClick={() =>
+                                    useLightbox.getState().open(
+                                      imgs.map((x) => ({ url: x.dataUrl, name: x.name })),
+                                      Math.max(0, imgs.findIndex((x) => x.id === a.id)),
+                                    )
+                                  }
+                                >
+                                  <img className="msg-attach-img" src={a.dataUrl} alt={a.name} />
+                                </button>
+                              ) : (
+                                <span className="msg-attach-file">
+                                  <Icon name="doc" size={13} />
+                                </span>
+                              )}
+                              <span className="attach-name">{a.name}</span>
                             </span>
-                          )}
-                          <span className="attach-name">{a.name}</span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                   <div className="msg-actions">
                     <CopyButton text={m.content} className="msg-action" size={14} />
                     <button
@@ -787,6 +874,7 @@ export function ChatView({ sessionId }: Props) {
       <Composer
         value={input}
         onChange={setInput}
+        onVoiceSend={sendVoiceText}
         attachments={attachments}
         onAttachmentsChange={setAttachments}
         onSend={() => {

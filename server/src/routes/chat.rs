@@ -108,6 +108,44 @@ fn is_raster_image(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp")
 }
 
+/// 纯附件（用户一个字没打）时，消息气泡/历史索引要有个可见占位，否则只剩一张图、文字区空白。
+fn attachment_placeholder(meta: &[Value]) -> String {
+    let images = meta
+        .iter()
+        .filter(|v| v.get("kind").and_then(|k| k.as_str()) == Some("image"))
+        .count();
+    if images > 0 && images == meta.len() {
+        if images == 1 {
+            "（图片）".to_string()
+        } else {
+            format!("（图片 ×{images}）")
+        }
+    } else {
+        "（附件）".to_string()
+    }
+}
+
+/// 历史里的 content blocks：纯附件时不能塞一个空 `input_text`（部分供应商会拒收空文本块），
+/// 用占位文案顶上；图片块照旧单独进 blocks。
+fn message_content_blocks(content: &str, image_blocks: &[Value], display: &str) -> Vec<Value> {
+    let text = if content.trim().is_empty() { display } else { content };
+    let mut blocks = vec![json!({"type": "input_text", "text": text})];
+    blocks.extend(image_blocks.iter().cloned());
+    blocks
+}
+
+/// 编排层拿到的用户文本：纯附件时不该以 `\n\n` 开头（那是空文字拼附件的残留），
+/// 也不能只剩空串（模型会以为用户什么都没说）。
+fn agent_input_text(content: &str, attach_ctx: &[String]) -> String {
+    let body = attach_ctx.join("\n\n");
+    match (content.trim().is_empty(), body.is_empty()) {
+        (true, true) => content.to_string(),
+        (true, false) => body,
+        (false, true) => content.to_string(),
+        (false, false) => format!("{}\n\n{}\n", content, body),
+    }
+}
+
 /// SVG 附件的注入文案：**明说它是文本、可以 read**，并把源码直接交给模型。
 fn svg_prompt(text: &str, raw_name: &str, path: &str) -> String {
     const MAX: usize = 6000;
@@ -149,11 +187,11 @@ pub async fn chat(
     Path(session_id): Path<String>,
     Json(req): Json<ChatReq>,
 ) -> AppResult<Json<Value>> {
-    // 先清洗控制字符再 trim（顺序：剥离后 trim 首尾空白）
+    // 先清洗控制字符再 trim（顺序：剥离后 trim 首尾空白）。
+    // 纯附件消息（只丢一张图、一个字不写）是合法输入，不能在这里提前拒掉——
+    // 旧版这道 early return 就是"必须图文一起发才能发出去"的根因。
+    // 校验挪到附件处理之后：文字为空且**没有任何有效附件**才报错。
     let content = sanitize_user_input(&req.content).trim().to_string();
-    if content.is_empty() {
-        return Err(AppError::Validation("消息内容不能为空".into()));
-    }
 
     // ===== 附件处理（移植 doc_reader）=====
     let mut attach_meta: Vec<Value> = Vec::new();
@@ -263,6 +301,16 @@ pub async fn chat(
         }
     }
 
+    // 空文字必须有至少一个成功落盘的附件兜底；空文字 + 全无效附件 = 真正空消息。
+    if content.is_empty() && attach_meta.is_empty() {
+        return Err(AppError::Validation("消息内容或附件不能为空".into()));
+    }
+    let display_content = if content.is_empty() {
+        attachment_placeholder(&attach_meta)
+    } else {
+        content.clone()
+    };
+
     // 会话存在性校验
     let session = repos::get_session(&state.pool, &session_id)
         .await?
@@ -280,12 +328,9 @@ pub async fn chat(
     // 用户消息落库（item_json 原样，供历史重建）。
     let vision_model_name = state.effective_model(&session.id).await;
     let is_vision_model = crate::model::catalog::model_vision(&vision_model_name);
-    let mut blocks = vec![json!({"type": "input_text", "text": content.clone()})];
-    if is_vision_model {
-        for b in &image_blocks {
-            blocks.push(b.clone());
-        }
-    } else if !image_blocks.is_empty() {
+    let vision_blocks: &[Value] = if is_vision_model { &image_blocks } else { &[] };
+    let blocks = message_content_blocks(&content, vision_blocks, &display_content);
+    if !is_vision_model && !image_blocks.is_empty() {
         attach_ctx.push(format!(
             "⚠️ 用户本轮附了 {} 张图片，但当前模型（{}）不支持图片输入——这些图片你看不到，\
 也**不要用 read 去读**（read 是文本读取器，只会把像素读成乱码）。\
@@ -306,7 +351,7 @@ pub async fn chat(
         &state.pool,
         &session_id,
         "user",
-        &content,
+        &display_content,
         Some(&serde_json::to_string(&item_json).unwrap()),
     )
     .await?;
@@ -318,11 +363,7 @@ pub async fn chat(
         .await
         .unwrap_or(0);
     // （附件策略升级）：文档类附件内容（attach_ctx）拼进模型输入文本，
-    let mut agent_content = if attach_ctx.is_empty() {
-        content.clone()
-    } else {
-        format!("{}\n\n{}\n", content, attach_ctx.join("\n\n"))
-    };
+    let mut agent_content = agent_input_text(&content, &attach_ctx);
     if stale_inj > 0 {
         agent_content = format!(
             "（系统提示：上一轮有 {} 条插话因任务当时已结束而未生效，已作废；本轮任务以用户这条新消息为准）\n\n{}",
@@ -336,19 +377,34 @@ pub async fn chat(
     tokio::spawn(async move {
         let cancel_token = run_task.cancel.clone();
         let task_run_id = run_task.run_id.clone();
-        if let Err(e) = crate::agent::orchestration::run_agent(
-            &ctx,
-            &sid,
-            &agent_content,
-            if is_vision_model {
-                image_blocks.clone()
-            } else {
-                Vec::new()
-            },
-            run_task,
-        )
-        .await
-        {
+        // 房间走驱动层：一条用户消息里可能有好几棒；单人仍走原来的路径（零变化）。
+        let is_room = crate::agent::room::is_room(&ctx.pool, &sid).await;
+        let run_result = if is_room {
+            crate::agent::room::run_room(
+                &ctx,
+                &sid,
+                &agent_content,
+                if is_vision_model { image_blocks.clone() } else { Vec::new() },
+                run_task,
+            )
+            .await
+        } else {
+            crate::agent::orchestration::run_agent(
+                &ctx,
+                &sid,
+                &agent_content,
+                if is_vision_model {
+                    image_blocks.clone()
+                } else {
+                    Vec::new()
+                },
+                run_task,
+                None,
+                true,
+            )
+            .await
+        };
+        if let Err(e) = run_result {
             tracing::error!(session = %sid, error = %e, "编排运行失败");
             // B4 修复：用户取消时**本次 run 自己的令牌**已置位——取消判据归令牌，
             if cancel_token.is_cancelled() {
@@ -356,7 +412,7 @@ pub async fn chat(
                 let _ = crate::agent::memory::store_conversation_roll(
                     &ctx.pool,
                     &sid,
-                    &content,
+                    &display_content,
                     "任务被用户取消",
                 )
                 .await;
@@ -395,7 +451,7 @@ pub async fn chat(
             let _ = crate::agent::memory::store_conversation_roll(
                 &ctx.pool,
                 &sid,
-                &content,
+                &display_content,
                 &format!(
                     "任务失败: {}",
                     crate::agent::plan::truncate(&e.to_string(), 200)

@@ -77,10 +77,25 @@ fn injection_filter_dedups_but_keeps_order() {
     assert_eq!(out, vec![alive, sub]);
 }
 
+/// 测试用「一定不存在盘符」：从 Z 往前找第一个没有根目录的盘。
+///
+/// 不能写死 `Z:` —— 开发机上真的可能映射了 Z:（本机就踩过：测试一直红，
+/// 但代码是对的，红的是"这台机器没有 Z 盘"这个前提）。
+fn missing_drive() -> Option<char> {
+    (b'A'..=b'Z')
+        .rev()
+        .map(|c| c as char)
+        .find(|c| !std::path::Path::new(&format!("{c}:/")).exists())
+}
+
 #[test]
 fn unreachable_drive_is_unknown_not_stale() {
-    // 不可达盘符（本机无 Z 盘）→ Unknown，不得判失效
-    let l = liveness("Z:/no_such_project/src/main.rs");
+    // 不可达盘符 → Unknown，不得判失效（否则长期记忆会被整批误杀）
+    let Some(letter) = missing_drive() else {
+        // 26 个盘符全被占用：本机构造不出"不可达盘"，跳过而不是假红
+        return;
+    };
+    let l = liveness(&format!("{letter}:/no_such_project/src/main.rs"));
     assert_ne!(l, Liveness::Stale, "不可达盘不得判失效（防误杀）: {l:?}");
     // 可达盘上的幽灵路径 → 仍应判 Stale（该杀就杀）
     assert_eq!(

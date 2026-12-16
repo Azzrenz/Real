@@ -20,14 +20,35 @@ pub async fn ensure_session_workspace(
     // 名录冷启动补登（每进程一次，幂等）：把历史会话工作区里的项目根补进名录，
     super::project_registry::ensure_backfilled(pool).await;
     // ① 本轮消息路径锚定（path 域统一管线）——**永远优先**
-    let mut resolved = extract_anchor_path(user_input)
+    let anchored = extract_anchor_path(user_input)
         .map(|p| crate::path::normalize_workspace(&p))
         .filter(|p| !p.is_empty());
-    // ② 项目名录（`project_registry`）：口语项目名当轮切换 ——
+    //    卫生闸门：**附件暂存目录永远不是工作区**。
+    //    事故背景：附件上下文（`【全文】路径 …\tasks\<id>\attachments\xxx.md`）被当作本轮锚点，
+    //    `normalize_workspace` 取父目录正好是 `…\attachments`，写进库后会话工作区就指向 Real
+    //    自己的暂存区；再叠加更早的中文名截断问题，`--root` 一路错位到 `D:\Real`，
+    //    外部 MCP 于是拒绝改真实工程（见 mcp::registry::client_for / enrich_scope_error）。
+    //    这里直接判否并回落下一级（通常是上轮的正确工作区）。
+    //    卫生闸门只挡**明确的脏值类型**（任务附件暂存目录），**不做磁盘存在性检查**：
+    //    ①②③④ 的分工是刻意的——本轮用户亲口说的路径 / 名录 / 默认配置属于「意图」，
+    //    工作区同时是记忆作用域的字符串键，目录可能尚未创建、临时卸载或跨环境映射；
+    //    只有下面 ③ 读到的**库里历史值**才允许用文件系统事实否掉（存量卫生）。
+    let mut resolved = match anchored {
+        Some(ws) if super::project_registry::is_attachment_staging(&ws) => {
+            tracing::warn!(
+                anchor = %ws,
+                "路径锚定落在任务附件暂存目录，不作为会话工作区（回落上一级）"
+            );
+            None
+        }
+        other => other,
+    };
+    // ② 项目名录（`project_registry`）：口语项目名当轮切换 —— 名录里可能留着已删除的项目，
+    //    过期项按下一条 ③ 的卫生规则处理（这里只挡附件暂存目录）。
     if resolved.is_none() {
         if let Some((p, _alias)) = super::project_registry::lookup(pool, user_input).await {
             let norm = crate::path::normalize_workspace(&p);
-            if !norm.is_empty() {
+            if !norm.is_empty() && !super::project_registry::is_attachment_staging(&norm) {
                 resolved = Some(norm);
             }
         }
@@ -45,7 +66,7 @@ pub async fn ensure_session_workspace(
     if resolved.is_none() {
         if let Ok(Some(raw)) = repos::get_setting(pool, "default_workspace").await {
             let d = crate::path::normalize_workspace(raw.trim());
-            if !d.is_empty() {
+            if !d.is_empty() && !super::project_registry::is_attachment_staging(&d) {
                 resolved = Some(d);
             }
         }
@@ -80,7 +101,7 @@ pub async fn build_memory_prompt(
 ) -> AppResult<Option<String>> {
     ensure_session_workspace(pool, session_id, user_input).await;
     // **作用域开关**（唯一实现 `repos::memory_scope_shared`，写侧共用）
-    let shared = repos::memory_scope_shared(pool).await;
+    let shared = repos::memory_scope_shared_for(pool, Some(session_id)).await;
     // 关掉共享时，把"按工作区查"的结果收敛回本会话（同一个过滤只写一次，三处读取共用）
     let keep_scope = |rows: Vec<repos::MemoryRow>| -> Vec<repos::MemoryRow> {
         if shared {
@@ -98,7 +119,7 @@ pub async fn build_memory_prompt(
         .await
         .ok()
         .flatten();
-    let ws = crate::path::normalize_workspace(&anchor.clone().or(session_ws).unwrap_or_default());
+    let ws = crate::path::normalize_workspace(&anchor.clone().or_else(|| session_ws.clone()).unwrap_or_default());
     // workspace 级合并（历史结论/
     let is_exam_hall = ws.starts_with("d:\\bench_ws") || ws.starts_with("d:/bench_ws");
     if shared && !ws.is_empty() && !is_exam_hall && is_resume_request(user_input) {
@@ -301,6 +322,35 @@ pub async fn build_memory_prompt(
     out.push_str(&crate::agent::memory::journal::build_journal_prompt(
         &mem_ws, &task_key, shared,
     ));
+    // —— 设计记忆「外核」：项目级设计判决每轮自动注入（只列活跃卡，紧凑、不膨胀）——
+    // 与上面自由文本记忆分开：卡片是结构化、可覆盖、可作废的；工具面见 tools/design_memory.rs。
+    let raw_ws = session_ws.clone().unwrap_or_default();
+    if !raw_ws.is_empty() {
+        let mut block = super::exocortex::render_for_prompt(pool, &raw_ws, 8).await;
+        let norm_ws = crate::path::normalize_workspace(&raw_ws);
+        if block.is_empty() && norm_ws != raw_ws {
+            block = super::exocortex::render_for_prompt(pool, &norm_ws, 8).await;
+        }
+        out.push_str(&block);
+    }
+    // —— 项目进度卡（交接班）：这个项目到哪一步、下一步做什么 ——
+    // 与上面两者分工：`longterm/project` 是静态事实，`design-memory` 是设计判决，
+    // 这里回答"现在在哪一段"。**不看用户有没有说"继续"** —— 新会话一开口就该知道，
+    // 旧逻辑把项目级结论锁在 `is_resume_request` 后面，正是"新会话失忆"的根。
+    if shared && !raw_ws.is_empty() {
+        let norm_ws = crate::path::normalize_workspace(&raw_ws);
+        let mut block = super::cognition::render_for_prompt(&raw_ws, super::cognition::INJECT_CHARS);
+        if block.is_empty() && norm_ws != raw_ws {
+            block = super::cognition::render_for_prompt(&norm_ws, super::cognition::INJECT_CHARS);
+        }
+        out.push_str(&block);
+    }
+    // 本次待办（任务级、可监督）：清单 + 监督口径一起进上下文，模型没法"忘了还剩哪几步"。
+    let todos = crate::agent::todo::list(pool, session_id).await;
+    out.push_str(&crate::agent::todo::render_for_prompt(&todos, 900));
+    // 经验命中（硬规则）：当轮原话命中才旁白注入，没命中就什么都不加——不常驻、不稀释。
+    let hits = crate::agent::experience::match_for(pool, user_input, 3).await;
+    out.push_str(&crate::agent::experience::render_block(&hits));
     // 出口滤网：记忆是**回灌管道**，库里流的是自由文本（含模型自己写下的回答全文、分类摘要、
     Ok(Some(crate::agent::memory::turn_log::isolate_literals(&out)))
 }

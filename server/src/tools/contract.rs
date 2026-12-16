@@ -303,8 +303,114 @@ pub fn err_text(e: &ToolError) -> String {
     msg
 }
 
+/// anyOf 条件必填（顶层与**嵌套对象**共用）：至少满足一个分支的 `required` 集。
+///
+/// 为什么抽出来：原先这段只写在 `validate()` 的根层，于是 "把条件必填声明在
+/// `change_spec` 这种子对象里" 是不生效的 —— schema 写了却拦不住，是契约的假承诺。
+/// 分支表为空时**放行**（防御：schema 写错不该把所有调用拦死）。
+fn check_any_of(
+    obj: &Map<String, Value>,
+    any_of: &Value,
+    prefix: &str,
+) -> Result<(), ToolError> {
+    let Some(branches) = any_of.as_array() else {
+        return Ok(());
+    };
+    let mut summary: Vec<String> = Vec::new();
+    for branch in branches {
+        if let Some(req) = branch.get("required").and_then(|x| x.as_array()) {
+            let all_present = req
+                .iter()
+                .all(|f| obj.contains_key(f.as_str().unwrap_or_default()));
+            if all_present {
+                return Ok(());
+            }
+            summary.push(
+                req.iter()
+                    .map(|f| f.as_str().unwrap_or_default().to_string())
+                    .collect::<Vec<_>>()
+                    .join("+"),
+            );
+        }
+    }
+    if summary.is_empty() {
+        return Ok(());
+    }
+    Err(ToolError {
+        code: "MISSING_PARAM",
+        message: format!(
+            "缺少必填参数: {prefix}需至少满足一种写法 —— {}",
+            summary.join(" 或 ")
+        ),
+        suggestion: Some(format!("{prefix}按其中一种写法补全后重试")),
+        retryable: false,
+        err_type: "validation_error",
+    })
+}
+
 /// 校验结果
 pub type ValidateResult = Result<Value, ToolError>;
+
+/// 目标路径字段的**别名归一**（`file` ↔ `path`）。
+///
+/// 由来：同一件事在内建工具里有两个名字 —— `write` 的必填字段是 `path`，
+/// `modify` 的是 `file`，内部 `edit` 也是 `file`。模型刚用过 `write`、下一步调 `modify`
+/// 时沿用 `path`，就会撞上 `[MISSING_PARAM] 缺少必填参数: file`：**它不是漏写，
+/// 是按另一个工具的写法写的**。`replace` 早已有 7 个别名兜底，路径这一层此前没有，
+/// 同一件事不该只做一半。
+///
+/// 同时兼容模型把路径塞进 `change_spec.file` 的形态（"要改这个文件"的直觉写法）。
+pub fn lift_target_path(tool: &str, args: Value) -> Value {
+    // 只对**以单一路径为入参**的工具生效：`read` 用 paths 数组、`run` 用 command，不在此列。
+    let wants_file = matches!(tool, "modify" | "edit");
+    let wants_path = matches!(tool, "write");
+    if !wants_file && !wants_path {
+        return args;
+    }
+    let target = if wants_file { "file" } else { "path" };
+    let Some(mut obj) = args.as_object().cloned() else {
+        return args;
+    };
+    let filled = |v: Option<&Value>| -> Option<String> {
+        v.and_then(|x| x.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+    };
+    if filled(obj.get(target)).is_some() {
+        return Value::Object(obj);
+    }
+    // ① 顶层别名（另一个工具的写法 + 常见变体）
+    const ALIASES: &[&str] = &["file", "path", "file_path", "filepath", "filename", "target"];
+    for k in ALIASES {
+        if *k == target {
+            continue;
+        }
+        if let Some(v) = filled(obj.get(*k)) {
+            obj.insert(target.to_string(), serde_json::json!(v));
+            tracing::info!(
+                tool,
+                from = k,
+                to = target,
+                "工具参数别名归一：目标路径已从 `{k}` 提到 `{target}`（模型按另一个工具的写法传参）"
+            );
+            return Value::Object(obj);
+        }
+    }
+    // ② 被塞进 change_spec.file（"要改这个文件"的直觉写法）
+    if wants_file {
+        if let Some(v) = filled(obj.get("change_spec").and_then(|c| c.get("file"))) {
+            obj.insert("file".into(), serde_json::json!(v));
+            tracing::info!(
+                tool,
+                from = "change_spec.file",
+                to = "file",
+                "工具参数别名归一：目标路径已从 `change_spec.file` 提到 `file`"
+            );
+        }
+    }
+    Value::Object(obj)
+}
 
 /// 执行前闸门：校验 args 是否符合 inputSchema（JSON Schema 子集）
 pub fn validate(schema: &Value, args: &Value) -> ValidateResult {
@@ -339,33 +445,8 @@ pub fn validate(schema: &Value, args: &Value) -> ValidateResult {
     }
 
     // 1.5) anyOf 条件必填（契约边界下沉）：声明"至少满足 oneOf 分支"——
-    if let Some(any_of) = schema_obj.get("anyOf").and_then(|v| v.as_array()) {
-        let mut satisfied = false;
-        let mut branch_summary = Vec::new();
-        for branch in any_of {
-            if let Some(br) = branch.get("required").and_then(|x| x.as_array()) {
-                let all_present = br.iter().all(|f| {
-                    let n = f.as_str().unwrap_or_default();
-                    args_obj.contains_key(n)
-                });
-                if all_present {
-                    satisfied = true;
-                    break;
-                }
-                branch_summary.push(
-                    br.iter()
-                        .map(|f| f.as_str().unwrap_or_default().to_string())
-                        .collect::<Vec<_>>()
-                        .join("+"),
-                );
-            }
-        }
-        if !satisfied {
-            return Err(ToolError::missing(&format!(
-                "（anyOf）需满足任一分支: {}",
-                branch_summary.join(" 或 ")
-            )));
-        }
+    if let Some(any_of) = schema_obj.get("anyOf") {
+        check_any_of(args_obj, any_of, "")?;
     }
 
     // 2) 逐字段校验 + 清洗
@@ -567,6 +648,12 @@ fn check_field(name: &str, fs: &Value, v: &Value) -> Result<(), ToolError> {
         }
     }
 
+    // 嵌套对象上的 anyOf 同样生效（否则声明在子对象里的条件必填形同虚设）。
+    // 刻意**不挂在上面 `properties` 的分支里**：只声明 anyOf、不声明 properties 的对象也该被约束。
+    if let (Some(o), Some(any_of)) = (v.as_object(), fs.get("anyOf")) {
+        check_any_of(o, any_of, &format!("{name}."))?;
+    }
+
     Ok(())
 }
 
@@ -596,6 +683,8 @@ pub fn code_retryable(code: &str) -> bool {
             | "DB_CONNECT_FAIL"
             | "EXEC_FAILED"
             | "TEST_FAILED"
+            // 备份失败多为瞬态 IO（磁盘忙 / 杀软扫描 / 句柄未释放）——原样重试有意义
+            | "BACKUP_FAILED"
     )
 }
 
@@ -669,6 +758,10 @@ pub fn code_retryable_with_change(code: &str) -> bool {
             | "ARGS_REQUIRED"
             | "NO_KEYWORDS"
             |         "OUTPUT_INVALID"
+            // 替换会吞掉整个文件 = find/replace 失配：扩 find 或改 line 模式即可，模型自修
+            | "REPLACEMENT_LOSES_FILE"
+            // 改完语法不过：错误回执已指出问题行，模型改对再提交即可（不是"问用户"的场景）
+            | "SYNTAX_ERROR"
     )
 }
 

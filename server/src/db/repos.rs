@@ -20,6 +20,12 @@ pub struct SessionRow {
     pub model: Option<String>,
     /// 这一块属于哪个领域（任务列表的宏观标题）；None = 还没推断出来或用户没让它写。
     pub area: Option<String>,
+    /// 本会话绑定的 Agent（空 = 默认人格）。界面据此显示"以谁的身份在干活"。
+    #[serde(default)]
+    pub agent_id: String,
+    /// 看板栏位（todo/doing/done/blocked/archive）。与 `status` 分开：那是"在不在跑"。
+    #[serde(default)]
+    pub board: String,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -99,12 +105,14 @@ pub async fn create_session(
         updated_at: ts,
         model: None,
         area: None,
+        agent_id: String::new(),
+        board: "todo".into(),
     })
 }
 
 pub async fn list_sessions(pool: &SqlitePool) -> AppResult<Vec<SessionRow>> {
     Ok(sqlx::query_as::<_, SessionRow>(
-        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area
+        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area, agent_id, board
          FROM sessions ORDER BY updated_at DESC"
     ).fetch_all(pool).await?)
 }
@@ -118,7 +126,7 @@ pub async fn all_session_ids(pool: &SqlitePool) -> AppResult<std::collections::H
 
 pub async fn get_session(pool: &SqlitePool, id: &str) -> AppResult<Option<SessionRow>> {
     Ok(sqlx::query_as::<_, SessionRow>(
-        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area
+        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area, agent_id, board
          FROM sessions WHERE id = ?1"
     ).bind(id).fetch_optional(pool).await?)
 }
@@ -157,6 +165,360 @@ pub async fn set_session_area(pool: &SqlitePool, id: &str, area: &str) -> AppRes
         .bind(now())
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+// ── 协作层（P2）：房间参与者与发言账 ──
+
+/// 房间成员（按加入顺序；关联 agents 取名，已删的 Agent 自动不出现）。
+/// 空 name 的成员在发言权计算里会被跳过 —— 一个没有名字的人没法被 @，也不该占轮次。
+pub async fn room_participants(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> AppResult<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT sa.agent_id, COALESCE(a.name, '')
+         FROM session_agents sa LEFT JOIN agents a ON a.id = sa.agent_id
+         WHERE sa.session_id = ?1 ORDER BY sa.joined_at ASC, sa.agent_id ASC",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// 拉一个人进房间。三条副作用必须原子地一起发生，否则会出现"人在房间里但会话还按单人跑"：
+///   ① 写参与者；② 若会话还没有主 Agent，把它设为主（房间需要一个主持人收口）；
+///   ③ kind 标成 room。
+pub async fn add_room_participant(
+    pool: &SqlitePool,
+    session_id: &str,
+    agent_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO session_agents (session_id, agent_id, joined_at) VALUES (?1, ?2, ?3)",
+    )
+    .bind(session_id)
+    .bind(agent_id)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE sessions SET kind = 'room',
+             agent_id = CASE WHEN agent_id = '' THEN ?2 ELSE agent_id END
+         WHERE id = ?1",
+    )
+    .bind(session_id)
+    .bind(agent_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn remove_room_participant(
+    pool: &SqlitePool,
+    session_id: &str,
+    agent_id: &str,
+) -> AppResult<()> {
+    sqlx::query("DELETE FROM session_agents WHERE session_id = ?1 AND agent_id = ?2")
+        .bind(session_id)
+        .bind(agent_id)
+        .execute(pool)
+        .await?;
+    // 只剩一个人 = 不再是房间，回到单人路径（否则每次都要走一遍多人的账）
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM session_agents WHERE session_id = ?1")
+            .bind(session_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+    if left <= 1 {
+        sqlx::query("UPDATE sessions SET kind = 'solo' WHERE id = ?1 AND kind = 'room'")
+            .bind(session_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+pub async fn record_room_turn(
+    pool: &SqlitePool,
+    session_id: &str,
+    agent_id: &str,
+    round: i64,
+    reason: &str,
+    cost_yuan: f64,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO room_turns (session_id, agent_id, round, reason, cost_yuan, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(session_id)
+    .bind(agent_id)
+    .bind(round)
+    .bind(reason)
+    .bind(cost_yuan)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 今天的房间花费（本地日界由调用方给 RFC3339 时刻，与账本同一口径）
+pub async fn room_cost_since(pool: &SqlitePool, since: &str) -> AppResult<f64> {
+    let v: f64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(cost_yuan), 0) AS REAL) FROM room_turns
+         WHERE julianday(created_at) >= julianday(?1)",
+    )
+    .bind(since)
+    .fetch_one(pool)
+    .await?;
+    Ok(v)
+}
+
+/// 刚跑完那一轮的账（发言账要记真实花费，而 `run_agent` 只回答案不回账）
+pub async fn last_turn_cost(pool: &SqlitePool, session_id: &str) -> AppResult<f64> {
+    let v: Option<f64> = sqlx::query_scalar(
+        "SELECT cost_yuan FROM turn_logs WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(v.unwrap_or(0.0))
+}
+
+// ── 工作台层（P1）：看板 / 账本 / 运行历史 ──
+
+/// 看板栏位。顺序即界面顺序，判据只有一条：**人拖它，不是运行时写它**。
+pub const BOARDS: [&str; 5] = ["todo", "doing", "done", "blocked", "archive"];
+
+pub async fn set_session_board(pool: &SqlitePool, id: &str, board: &str) -> AppResult<()> {
+    sqlx::query("UPDATE sessions SET board = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(board)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// 一个时间窗的账（口径与 `cost.rs` 一致：逐笔累加，不事后重算）
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LedgerTotals {
+    pub cost_yuan: f64,
+    pub calls: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_tokens: i64,
+}
+
+/// 时间窗账本。`since` 是 RFC3339 时刻（由调用方算好本地日界再转 UTC）。
+/// 用 `julianday()` 比较而不是比字符串：RFC3339 的毫秒位可省可留，字符串比较在
+/// "同一秒内"会判错，而账本的日界恰好是这种边界。
+pub async fn ledger_since(pool: &SqlitePool, since: &str) -> AppResult<LedgerTotals> {
+    let r: (f64, i64, i64, i64, i64) = sqlx::query_as(
+        // 必须 CAST 成 REAL：库是空的时候 `COALESCE(SUM(x), 0)` 返回的是 INTEGER 0，
+        // sqlx 解 f64 会直接报类型不匹配 —— 空账本把整个工作台打成 500，代价与收益完全不成比例。
+        "SELECT CAST(COALESCE(SUM(cost_yuan), 0) AS REAL), COUNT(*),
+                CAST(COALESCE(SUM(input_tokens), 0) AS INTEGER),
+                CAST(COALESCE(SUM(output_tokens), 0) AS INTEGER),
+                CAST(COALESCE(SUM(cached_tokens), 0) AS INTEGER)
+         FROM turn_logs WHERE julianday(created_at) >= julianday(?1)",
+    )
+    .bind(since)
+    .fetch_one(pool)
+    .await?;
+    Ok(LedgerTotals {
+        cost_yuan: r.0,
+        calls: r.1,
+        input_tokens: r.2,
+        output_tokens: r.3,
+        cached_tokens: r.4,
+    })
+}
+
+/// 按 Agent 切面的账：(agent_id（空=默认人格）, 花费, 轮数)
+pub async fn ledger_by_agent(
+    pool: &SqlitePool,
+    since: &str,
+) -> AppResult<Vec<(String, f64, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT agent_id, CAST(COALESCE(SUM(cost_yuan), 0) AS REAL), COUNT(*)
+         FROM turn_logs WHERE julianday(created_at) >= julianday(?1)
+         GROUP BY agent_id ORDER BY SUM(cost_yuan) DESC",
+    )
+    .bind(since)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// 运行历史一行（会话可能已被删：title 为 None，历史仍要留痕）
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct HistoryRow {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub seq: i64,
+    pub answer_digest: String,
+    pub cost_yuan: f64,
+    pub agent_id: String,
+    pub created_at: String,
+}
+
+/// 下一次定时触发（工作台「今日」卡片用：它回答"这台机器接下来会不会自己动"）
+pub async fn next_scheduled(pool: &SqlitePool) -> AppResult<Option<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT name, next_run_at FROM scheduled_jobs
+         WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at != ''
+         ORDER BY next_run_at ASC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub async fn recent_turns(pool: &SqlitePool, limit: i64) -> AppResult<Vec<HistoryRow>> {
+    Ok(sqlx::query_as::<_, HistoryRow>(
+        "SELECT t.session_id, s.title, t.seq, t.answer_digest, t.cost_yuan, t.agent_id, t.created_at
+         FROM turn_logs t LEFT JOIN sessions s ON s.id = t.session_id
+         ORDER BY t.id DESC LIMIT ?1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
+// ── Agent 身份层（0021）──
+
+/// 一行 Agent。`card_hash` 是 AGENT.md 文件的摘要——文件被手改后与它不一致，
+/// 读侧据此知道「索引过期了」，以文件为准。
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct AgentRow {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub avatar: String,
+    pub model: String,
+    pub enabled: i64,
+    pub card_hash: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_active_at: String,
+}
+
+const AGENT_COLS: &str = "id, name, role, avatar, model, enabled, card_hash, created_at, updated_at, last_active_at";
+
+pub async fn list_agents(pool: &SqlitePool) -> AppResult<Vec<AgentRow>> {
+    Ok(sqlx::query_as::<_, AgentRow>(&format!(
+        "SELECT {AGENT_COLS} FROM agents ORDER BY enabled DESC, last_active_at DESC, created_at ASC"
+    ))
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn get_agent(pool: &SqlitePool, id: &str) -> AppResult<Option<AgentRow>> {
+    Ok(sqlx::query_as::<_, AgentRow>(&format!(
+        "SELECT {AGENT_COLS} FROM agents WHERE id = ?1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// 建或改（按 id upsert）。`id` 由调用方消毒过——这里不做路径校验，只管入库。
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_agent(
+    pool: &SqlitePool,
+    id: &str,
+    name: &str,
+    role: &str,
+    avatar: &str,
+    model: &str,
+    card_hash: &str,
+) -> AppResult<()> {
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO agents (id, name, role, avatar, model, enabled, card_hash, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name, role = excluded.role, avatar = excluded.avatar,
+             model = excluded.model, card_hash = excluded.card_hash, updated_at = excluded.updated_at",
+    )
+    .bind(id)
+    .bind(name.trim())
+    .bind(role.trim())
+    .bind(avatar.trim())
+    .bind(model.trim())
+    .bind(card_hash)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_agent_enabled(pool: &SqlitePool, id: &str, enabled: bool) -> AppResult<()> {
+    sqlx::query("UPDATE agents SET enabled = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(if enabled { 1i64 } else { 0 })
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn touch_agent_active(pool: &SqlitePool, id: &str) -> AppResult<()> {
+    sqlx::query("UPDATE agents SET last_active_at = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// 删 Agent：连同房间参与者登记一起清（会话本身不动——任务不该因为删了个身份就消失）。
+pub async fn delete_agent(pool: &SqlitePool, id: &str) -> AppResult<()> {
+    sqlx::query("DELETE FROM session_agents WHERE agent_id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE sessions SET agent_id = '' WHERE agent_id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM agents WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// 会话绑定哪个 Agent（空 = 默认人格）
+pub async fn get_session_agent_id(pool: &SqlitePool, id: &str) -> AppResult<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT agent_id FROM sessions WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|r| r.0).filter(|s| !s.trim().is_empty()))
+}
+
+pub async fn set_session_agent(pool: &SqlitePool, id: &str, agent_id: &str) -> AppResult<()> {
+    sqlx::query("UPDATE sessions SET agent_id = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(agent_id.trim())
+        .bind(now())
+        .execute(pool)
+        .await?;
+    // solo 房的参与者登记同步（房间表在 P2 才有多行，这里先把单人那一行写对）
+    sqlx::query("DELETE FROM session_agents WHERE session_id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    if !agent_id.trim().is_empty() {
+        sqlx::query(
+            "INSERT OR IGNORE INTO session_agents (session_id, agent_id, joined_at) VALUES (?1, ?2, ?3)",
+        )
+        .bind(id)
+        .bind(agent_id.trim())
+        .bind(now())
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
@@ -691,6 +1053,40 @@ pub async fn memory_scope_shared(pool: &SqlitePool) -> bool {
     }
 }
 
+/// 按会话的覆盖：`settings` 表键 `session_memory_scopes` = JSON `{sid: "shared"|"session"}`。
+/// 没有覆盖时返回 None（= 跟随设置面板里的全局默认）。
+pub async fn session_memory_scopes(pool: &SqlitePool) -> std::collections::HashMap<String, String> {
+    get_setting(pool, "session_memory_scopes")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// 写/清某个会话的覆盖。`mode` 空串 = 清除覆盖（回到跟随全局）。
+pub async fn set_session_memory_scope(pool: &SqlitePool, session_id: &str, mode: &str) -> AppResult<()> {
+    let mut map = session_memory_scopes(pool).await;
+    if mode.is_empty() {
+        map.remove(session_id);
+    } else {
+        map.insert(session_id.to_string(), mode.to_string());
+    }
+    let json = serde_json::to_string(&map).unwrap_or_else(|_| "{}".into());
+    set_setting(pool, "session_memory_scopes", &json).await
+}
+
+/// 某个会话**实际**是否共享：会话覆盖 > 全局默认。`session_id=None` 等价于看全局。
+pub async fn memory_scope_shared_for(pool: &SqlitePool, session_id: Option<&str>) -> bool {
+    if let Some(sid) = session_id {
+        let map = session_memory_scopes(pool).await;
+        if let Some(v) = map.get(sid) {
+            return !v.trim().eq_ignore_ascii_case("session");
+        }
+    }
+    memory_scope_shared(pool).await
+}
+
 /// 写入一条记忆（workspace 为项目路径锚定；record_type: path_anchor|conclusion|modification|error|tool_result|note）
 pub async fn remember(
     pool: &SqlitePool,
@@ -704,7 +1100,7 @@ pub async fn remember(
     let ts = now();
     // **写侧作用域开关**：本该跨会话的（`scope_for` 判为 `"workspace"`）在关掉共享时
     let mut scope = scope_for(record_type);
-    if scope == "workspace" && !memory_scope_shared(pool).await {
+    if scope == "workspace" && !memory_scope_shared_for(pool, Some(session_id)).await {
         scope = "session";
     }
     // （声明与执行不对称 P0-1.5b）：A4 覆盖语义兑现——注释声称"同 key 记忆

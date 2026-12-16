@@ -1,24 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { setWorkspaceRoot } from './shared/lib/media';
 import { SessionSidebar } from './features/sessions/components/SessionSidebar';
 import { ChatView } from './features/chat/ChatView';
 import { Composer } from './features/chat/components/Composer';
 import type { Attachment } from './features/chat/lib/attachments';
 import { HeadDock } from './features/chat/components/HeadDock';
 import { SettingsPanel } from './features/settings/components/SettingsPanel';
-import { useDockSyncPublisher } from './app/dock/changedFiles';
-import { useMainResizeFromDock } from './app/dock/mainResize';
+import { SkillDialog } from './app/SkillDialog';
+import { DockPanel } from './app/dock/DockPanel';
+import { useDockPanel } from './app/dock/dockPanelStore';
 import { ConfirmModal } from './app/ConfirmModal';
 import { Toast } from './shared/ui/Toast';
+import { ImageLightbox } from './shared/ui/ImageLightbox';
+import { ShortcutHelp } from './shared/ui/ShortcutHelp';
 import { ErrorBoundary } from './app/ErrorBoundary';
 import { TitleBar } from './app/TitleBar';
 import { PairPage } from './features/auth/components/PairPage';
 import { useAuthStore } from './features/auth/store/authStore';
 import { Icon, type IconName } from './shared/ui/icons';
 import { useSessionStore } from './features/sessions/store/sessionStore';
+import { useAgentStore } from './features/agents/store/agentStore';
+import { useToastStore } from './shared/store/toastStore';
 import { useChatStore } from './features/chat/store/chatStore';
 import { useSettings } from './features/settings/store/settingsStore';
 import { useIsMobile, useAppHeight } from './shared/lib/viewport';
+import { http } from './services/http';
+import { useShotStore } from './shared/store/shotStore';
+import { MAX_ATTACHMENTS } from './features/chat/lib/attachments';
 import { remoteHostLabel } from './shared/lib/endpoint';
 import { inTauri } from './shared/lib/tauri';
 import { useT } from './shared/i18n';
@@ -48,7 +57,7 @@ const GUIDE: Array<{ k: string; v: string; icon: IconName }> = [
   {
     icon: 'spark',
     k: '它能干什么',
-    v: '读你的项目、跑命令、查日志，也能联网检索；每一步过程与花费都摊在面板上。',
+    v: '读你的项目、跑命令、查日志，也能联网检索；',
   },
 ];
 
@@ -73,6 +82,8 @@ export default function App() {
   const loadFromBackend = useSettings((s) => s.loadFromBackend);
   const [booting, setBooting] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 起始页「管理技能」直接开技能窗：设置面板没有技能页签，跳过去是死路。 */
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isMobile = useIsMobile();
   // 手机上用 visualViewport 的真实可见高度驱动 `--app-h`，软键盘弹起时输入框不被埋。
@@ -88,18 +99,70 @@ export default function App() {
   );
   const [startText, setStartText] = useState('');
   const [startAtts, setStartAtts] = useState<Attachment[]>([]);
+  const shots = useShotStore((st) => st.shots);
   const [startSkills, setStartSkills] = useState<string[]>([]);
   const [starting, setStarting] = useState(false);
   const startInputRef = useRef<HTMLTextAreaElement>(null);
-
-  // The dock is a separate webview with empty stores; this is what feeds it.
-  useDockSyncPublisher();
-  // ...and this is how a drag on its top/bottom edge reaches the window it has to resize.
-  useMainResizeFromDock();
+  const resultsOpen = useDockPanel((s) => s.open);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // The model menu's "manage models" entry lives deep in the composer, so it asks the
+  // shell to open the settings panel (which lands on the model tab by default).
+  useEffect(() => {
+    const open = () => setSettingsOpen(true);
+    window.addEventListener('real:open-settings', open);
+    return () => window.removeEventListener('real:open-settings', open);
+  }, []);
+
+  // 截图快捷键（Ctrl+Shift+A）：截全屏 → 进当前输入框的附件（不在输入框里放截图按钮）。
+  // 新任务页由这里并进 startAtts；会话里的输入框由 ChatView 自己取。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey && e.shiftKey) || (e.key || '').toLowerCase() !== 'a') return;
+      e.preventDefault();
+      void http
+        .post<{ ok: boolean; data_url?: string; width?: number; height?: number }>('/api/screenshot', {})
+        .then((r) => {
+          if (!r?.data_url) return;
+          const d = new Date();
+          const p2 = (n: number) => String(n).padStart(2, '0');
+          const name = `截图-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.png`;
+          const b64 = r.data_url.split(',')[1] ?? '';
+          useShotStore.getState().push({
+            id: `shot-${Date.now()}`,
+            name,
+            size: Math.round(b64.length * 0.75),
+            kind: 'image',
+            dataUrl: r.data_url,
+          });
+        })
+        .catch((err) => useToastStore.getState().show((err as Error).message || '截图失败', 'error'));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // 新任务页取走截图；会话打开时不取（留给 ChatView 的输入框）。
+  useEffect(() => {
+    if (currentId || shots.length === 0) return;
+    const batch = useShotStore.getState().take();
+    setStartAtts((prev) => [...prev, ...batch].slice(0, MAX_ATTACHMENTS));
+  }, [shots, currentId]);
+
+  // 工作区根取一次：正文里的相对图片路径（`artifacts/chart.png`）要靠它才能变成可加载的
+  // 本地地址。取不到就留空——那种情况下图片按"未知路径"跳过，不摆裂图。
+  useEffect(() => {
+    try {
+      void invoke<string>('workspace_root')
+        .then(setWorkspaceRoot)
+        .catch(() => undefined);
+    } catch {
+      /* 浏览器预览里没有 Tauri 宿主：留空即可，相对路径的图按"未知"跳过。 */
+    }
+  }, []);
 
   // Last line of defence for links. In a Tauri webview the default behaviour of <a href> is to
   // navigate the CURRENT window, so a single unhandled link replaces the entire app with the target
@@ -131,8 +194,6 @@ export default function App() {
         return;
       }
       loadFromBackend().catch(() => undefined);
-      // No auto-open of the last task: launch lands on the start page, which is where the
-      // guide lives. Picking a task stays an explicit move (task list in the title bar).
       fetchSessions().finally(() => setBooting(false));
     };
     void boot();
@@ -173,24 +234,39 @@ export default function App() {
       useSessionStore.getState().clearCurrent();
       return;
     }
-    const session = await createSession(t('新任务'), defaultSystemPrompt || undefined);
+    const session = await createSession(
+      t('新任务'),
+      defaultSystemPrompt || undefined,
+      useAgentStore.getState().draftAgentId,
+    );
     // Attachments ride with the first line (ChatView sends it after mount); drop them here and
     useSessionStore.getState().setPendingFirst({ id: session.id, text: first ?? '', atts });
     await selectSession(session.id);
   };
 
-  const startTask = () => {
-    const raw = startText.trim();
+
+  const startTask = (voiceText?: string) => {
+    const raw = (voiceText ?? startText).trim();
     // Skill prefix is built here so the start page's first line carries the same `/skill text`
     const prefix = startSkills.map((n) => `/${n}`).join(' ');
     const text = prefix ? `${prefix} ${raw}`.trim() : raw;
     if (!text && startAtts.length === 0) return;
     const atts = startAtts;
+    const typed = voiceText ?? startText;
+    const skills = startSkills;
     setStartText('');
     setStartAtts([]);
     setStartSkills([]);
     setStarting(true);
-    void newTask(text, atts).finally(() => setStarting(false));
+    void newTask(text, atts)
+      .catch((e) => {
+        // 建任务失败就原样还回去：图还在起始页输入框，用户补一句就能再发
+        setStartText(typed);
+        setStartAtts(atts);
+        setStartSkills(skills);
+        useToastStore.getState().show((e as Error).message || t('发送失败'), 'error');
+      })
+      .finally(() => setStarting(false));
   };
 
   // 手机未配对：后端对 `/api/*` 统一回 404（不暴露服务存在）⇒ 业务界面拿不到任何数据，
@@ -316,6 +392,7 @@ export default function App() {
                       attachments={startAtts}
                       onAttachmentsChange={setStartAtts}
                       onSend={startTask}
+                      onVoiceSend={startTask}
                       onCancel={() => undefined}
                       onKeyDown={(e) => {
                         // IME: Enter inside a candidate window commits text, it must not submit.
@@ -330,7 +407,7 @@ export default function App() {
                       sending={starting}
                       showJumpDown={false}
                       onJumpToBottom={() => undefined}
-                      onManageSkills={() => setSettingsOpen(true)}
+                      onManageSkills={() => setSkillsOpen(true)}
                       pickedSkill={startSkills}
                       onPickSkill={(n) => setStartSkills((cur) => (cur.includes(n) ? cur : [...cur, n]))}
                       onRemoveSkill={(n) => setStartSkills((cur) => cur.filter((x) => x !== n))}
@@ -342,19 +419,16 @@ export default function App() {
             </div>
           )}
         </main>
-        {/* Mirrors .sidebar-hotzone on the opposite edge: the right dock opens from a hover
-            affordance at the seam, not from a permanent button in the toolbar.
-            手机版不渲染：右侧 Dock 是独立的 Tauri 窗口，浏览器里根本没有对象可开。 */}
-        {!isMobile && (
+        {/* 结果区嵌在主界面里，与聊天共用同一份 store；关闭后由右侧热区重新唤出。 */}
+        {!isMobile && <DockPanel />}
+        {!isMobile && !resultsOpen && (
           <button
             type="button"
             className="dock-hotzone"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (inTauri()) void invoke('open_dock_window');
-            }}
-            title={t('打开右侧栏')}
-            aria-label={t('打开右侧栏')}
+            onClick={() => useDockPanel.getState().toggle()}
+            title={t('打开结果区')}
+            aria-label={t('打开结果区')}
           >
             <span className="hz-arrow" aria-hidden="true">
               <Icon name="chevron" size={19} strokeWidth={2.6} />
@@ -363,10 +437,14 @@ export default function App() {
         )}
       </div>
       {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+      {skillsOpen && <SkillDialog onClose={() => setSkillsOpen(false)} />}
  {/* Global layers: danger-op confirmation must stay visible even after switching
  sessions (backend stalls the task 120s then denies if nobody answers). */}
       <ConfirmModal />
       <Toast />
+      {/* 大图查看器：回复里的图、正文里的图、用户发的图共用一个队列。 */}
+      <ImageLightbox />
+      <ShortcutHelp />
     </div>
   );
 }

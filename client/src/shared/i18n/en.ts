@@ -4,6 +4,9 @@ import { enSettings } from './en-settings';
 import { enTools } from './en-tools';
 import { enChat } from './en-chat';
 import { enMobile } from './en-mobile';
+import { enWorkspace } from './en-workspace';
+import { enSkills } from './en-skills';
+import { enGrowth } from './en-growth';
 
 export const en: Record<string, string> = {
   // ── Shell / title bar ────────────────────────────────────────────────
@@ -87,8 +90,8 @@ export const en: Record<string, string> = {
   '左上角 Real Agent 打开设置——主题、语言、模型都在里面。':
     'Real Agent in the top-left opens settings, where theme, language and models live.',
   它能干什么: 'What it can do',
-  '读你的项目、跑命令、查日志，也能联网检索；每一步过程与花费都摊在面板上。':
-    'Reads your project, runs commands, checks logs, searches the web — and keeps every step and its cost in the open.',
+  '读你的项目、跑命令、查日志，也能联网检索；顶上「工作台」能看见谁在干活、钱花在哪，还能给它加技能。':
+    'Reads your project, runs commands, checks logs, searches the web. The Workspace tab shows who is working, what it costs, and lets you add skills.',
 
   // ── Composer ─────────────────────────────────────────────────────────
   '一键到底': 'Jump to latest',
@@ -563,4 +566,10 @@ export const en: Record<string, string> = {
   ...enChat,
   // Mobile (narrow-viewport) surfaces: pairing, mobile status bar, drawer entry points.
   ...enMobile,
+  // Workspace (dashboard) and agent-identity surfaces: same departmental split.
+  ...enWorkspace,
+  // Skill market (P3): install/enable surfaces.
+  ...enSkills,
+  // Growth layer (P4): candidate experience, context usage, card history.
+  ...enGrowth,
 };

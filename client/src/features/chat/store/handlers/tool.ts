@@ -3,7 +3,6 @@ import type { ChatStoreState, EvolutionCard, EvoItem, Round, SessionChat } from 
 import type { ToolCard } from '../../../tools/types';
 import { EMPTY_SESSION, nextBubbleId, nextEvoId, nextNarrationId } from '../../lib/nodeFactory';
 import { narTail } from '../../narration/pipeline';
-import { autoOpenArtifact } from '../../../../app/dock/autoOpen';
 
 export interface ApplyCtx {
   set: (partial: Partial<ChatStoreState>) => void;
@@ -22,7 +21,7 @@ export function applyToolEvent(ctx: ApplyCtx): void {
           const tools = (((event.payload ?? {}) as { tools?: unknown[] }).tools ?? []) as Array<{
             step_id?: unknown; call_id?: unknown; name?: unknown; args?: unknown; path?: unknown;
             status?: unknown; duration_ms?: unknown; action?: unknown; result_summary?: unknown;
-            reason?: unknown; exit_code?: unknown;
+            reason?: unknown; exit_code?: unknown; images?: unknown;
           }>;
           if (tools.length === 0) return;
           const r = ensureLive();
@@ -45,17 +44,16 @@ export function applyToolEvent(ctx: ApplyCtx): void {
               reason: typeof t.reason === 'string' ? t.reason : undefined,
               exitCode: typeof t.exit_code === 'number' ? t.exit_code : undefined,
               startedAt: event.ts,
+              images: Array.isArray(t.images)
+                ? (t.images as Array<{ path?: unknown; mime?: unknown; name?: unknown }>)
+                    .filter((im) => typeof im?.path === 'string' && im.path.trim().length > 0)
+                    .map((im) => ({
+                      path: String(im.path),
+                      mime: typeof im.mime === 'string' ? im.mime : undefined,
+                      name: typeof im.name === 'string' ? im.name : undefined,
+                    }))
+                : undefined,
             };
-            // A written artifact lands -> the right dock claims it. Placed before the merge and
-            // fed this beat's raw status, so the running beat is filtered out by LANDED and only
-            // the beat that actually landed opens anything.
-            // Never during a replay: loading a session re-applies its whole event log (`replay.ts`
-            // sets `replaying[sessionId]`), and every past landed write would otherwise fire an
-            // open -- that is the "restart / switch task and the dock pops out by itself" bug.
-            // The round seq rides along so the dock opens at most one artifact per round.
-            if (!get().replaying?.[sessionId]) {
-              autoOpenArtifact(sessionId, live.seq, card.name, String(t.status ?? ''), card.path);
-            }
             let idx = -1;
             if (sid) {
               for (let i = nodes.length - 1; i >= 0; i--) {
@@ -66,6 +64,7 @@ export function applyToolEvent(ctx: ApplyCtx): void {
             if (idx >= 0) {
               const prev = nodes[idx] as ToolCard;
               const merged: ToolCard = { ...prev, ...card };
+              if (!card.images?.length && prev.images?.length) merged.images = prev.images;
               const incomingHasReason = typeof card.reason === 'string' && card.reason.trim().length > 0;
               const prevHasReason = typeof prev.reason === 'string' && prev.reason.trim().length > 0;
               if (!incomingHasReason && prevHasReason) merged.reason = prev.reason;

@@ -356,9 +356,14 @@
   .dt-code-caret { transition: none; }
 }
 
+/* 折叠包裹层：flow-root 把内部 .detail-window 的 6px 上边距算进自身高度，
+   高度动画（JS rAF 改 height）才不会在收尾时突然掉下这 6px。 */
+.think-fold { display: flow-root; min-width: 0; }
+
 .think-window {
   margin: 0;
-  max-height: 336px;
+  /* 推理小窗是等比例容器：最多占视口约 1/3（上限 336px，约 15 行），超出后内部自动滚 */
+  max-height: min(336px, 34vh);
   min-height: 96px;
   overflow-y: auto;
   padding: 4px 14px 8px 12px;

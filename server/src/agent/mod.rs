@@ -9,9 +9,14 @@ pub mod history;
 pub mod memory;
 pub mod narration;
 pub mod orchestration;
+pub mod persona;
 pub mod session_title;
 pub mod planning;
 pub mod progress;
+pub mod experience;
+pub mod todo;
+pub mod room;
+pub mod usage;
 pub mod specs;
 
 // ── 旧路径兼容层 ──

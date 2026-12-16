@@ -30,11 +30,34 @@ export const DeepThinkRow = memo(function DeepThinkRow({ row }: { row: ThinkRow 
   // 内容整体下坠一截，看起来就是"又跳回最底端"。用 useLayoutEffect 是为了赶在浏览器按新高度
   // 夹紧之前把补白设好（CustomEvent 的派发是同步的，监听器当场生效）。
   const prevOpenRef = useRef(open);
+  // 折叠那一帧 DOM 已经变矮，量不到旧高度 —— 所以展开期间每次渲染先把高度记下来。
+  const rowRef = useRef<HTMLElement>(null);
+  const lastHRef = useRef(0);
+  useLayoutEffect(() => {
+    if (open && rowRef.current) lastHRef.current = rowRef.current.offsetHeight;
+  });
   useLayoutEffect(() => {
     const was = prevOpenRef.current;
     prevOpenRef.current = open;
-    if (was && !open) window.dispatchEvent(new CustomEvent('chat:think-collapsed'));
+    if (was && !open) {
+      window.dispatchEvent(
+        new CustomEvent('chat:think-collapsed', { detail: { height: lastHRef.current } }),
+      );
+    }
   }, [open]);
+  // 活着的时候是展开态、直接卸载（例如 live 轮被归档轮替换）：同样要报高度，
+  // 否则滚动层不知道少了一整块，内容会整体下坠一截。
+  useLayoutEffect(
+    () => () => {
+      if (prevOpenRef.current && lastHRef.current > 0) {
+        window.dispatchEvent(
+          new CustomEvent('chat:think-collapsed', { detail: { height: lastHRef.current } }),
+        );
+        lastHRef.current = 0;
+      }
+    },
+    [],
+  );
 
   const shownLen = useTypewriter(bodyText.length, active);
 
@@ -90,6 +113,7 @@ export const DeepThinkRow = memo(function DeepThinkRow({ row }: { row: ThinkRow 
     <>
       {showNote && <div className="dt-note">{row.note}</div>}
       <section
+        ref={rowRef}
         className={`dt-row${active ? ' is-live' : ''}${open ? ' is-open' : ''}`}
         aria-label={t(DEFAULT_LABEL)}
       >

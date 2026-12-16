@@ -65,7 +65,7 @@ mod spill_tests {
 
     #[tokio::test]
     async fn large_search_spills() {
-        let big = "x".repeat(20_000);
+        let big = "x".repeat(24_000);
         let (m, p) = no_read();
         let r = maybe_spill("search", "s1", &big, m, &p).await;
         assert!(r.is_some(), "大 search 结果应触发 spill");
@@ -106,10 +106,10 @@ mod spill_tests {
             json!({"deep_read": [{"path": "D:/x/a.rs", "preview": ""}], "deep_count": 1});
         data["summary"] = summary.clone();
         // padding 放 JSON 字符串值内部（保持 JSON 合法——真实 audit 794KB 是合法 JSON）
-        data["deep_read"][0]["preview"] = json!("y".repeat(12_000));
+        data["deep_read"][0]["preview"] = json!("y".repeat(30_000));
         let audit_text = json!({"ok": true, "kind": "audit_result", "data": data}).to_string();
         assert!(
-            audit_text.len() > 8_000,
+            audit_text.len() > crate::agent::history::th::SPILL_THRESHOLD_CHARS,
             "测试 JSON 应超 spill 阈值: {}",
             audit_text.len()
         );
@@ -136,7 +136,7 @@ mod spill_tests {
         );
         assert!(preview.len() < 4_000, "摘要预览应远小于原文");
         // 反向：无 summary 的 audit（旧结构）走结构概览（key 清单），不 panic
-        let legacy = json!({"ok": true, "kind": "audit_result", "data": {"deep_read": [{"preview": "z".repeat(12_000)}]}}).to_string();
+        let legacy = json!({"ok": true, "kind": "audit_result", "data": {"deep_read": [{"preview": "z".repeat(30_000)}]}}).to_string();
         let r2 = maybe_spill("audit", "s1", &legacy, m, &p).await.unwrap();
         assert!(
             r2.1.contains("全文层"),
@@ -185,12 +185,12 @@ mod spill_tests {
     #[tokio::test]
     async fn search_large_spills_with_structured_preview() {
         let mut matches: Vec<serde_json::Value> = Vec::new();
-        for i in 0..200 {
+        for i in 0..500 {
             matches.push(json!({"file": format!("D:/x/src/file_{i}.rs"), "line": i, "text": "fn foo() {".to_string()}));
         }
-        let search_text = json!({"ok": true, "kind": "search_result", "data": {"total": 200, "matches": matches}}).to_string();
+        let search_text = json!({"ok": true, "kind": "search_result", "data": {"total": 500, "matches": matches}}).to_string();
         assert!(
-            search_text.len() > 8_000,
+            search_text.len() > crate::agent::history::th::SPILL_THRESHOLD_CHARS,
             "测试 JSON 应超 spill 阈值: {}",
             search_text.len()
         );
@@ -208,7 +208,7 @@ mod spill_tests {
             "search 预览应含 matches 结构概览: {preview:.100}"
         );
         assert!(
-            preview.contains("200 项") || preview.contains("200 条"),
+            preview.contains("500 项") || preview.contains("500 条"),
             "应显示命中总数: {preview:.100}"
         );
         assert!(
@@ -221,7 +221,7 @@ mod spill_tests {
     // 非 JSON 文本流（read 全文）仍走 head/tail——阅读流头尾最有价值
     #[tokio::test]
     async fn plain_text_still_head_tail() {
-        let big = "y".repeat(30_000);
+        let big = "y".repeat(40_000);
         let (_, p) = no_read();
         let r = maybe_spill("read", "s1", &big, Some("full"), &p).await;
         assert!(r.is_some(), "大 read 应触发 spill");
@@ -235,8 +235,8 @@ mod spill_tests {
 
     #[tokio::test]
     async fn read_large_spills() {
-        // full 模式大文件全读（>20k 字符 ≈ 500 行）→ spill 防上下文爆炸
-        let big = "y".repeat(30_000);
+        // full 模式大文件全读（>32k 字符 ≈ 800 行）→ spill 防上下文爆炸
+        let big = "y".repeat(40_000);
         let (_, p) = no_read();
         let r = maybe_spill("read", "s1", &big, Some("full"), &p).await;
         assert!(r.is_some(), "大 read 应触发 spill");
@@ -252,23 +252,23 @@ mod spill_tests {
     /// `read mode=lines` 的落盘线 —— **被反转过两次，来历就是它的价值**。
     #[tokio::test]
     async fn read_lines_named_segment_is_not_spilled() {
-        // 点名精读 30k：在 40,000 线之下 ⇒ 不落盘（模型要什么给什么）
+        // 点名精读 30k：在 64,000 线之下 ⇒ 不落盘（模型要什么给什么）
         let big = "y".repeat(30_000);
         let (_, p) = no_read();
         assert!(
             maybe_spill("read", "s1", &big, Some("lines"), &p)
                 .await
                 .is_none(),
-            "lines 精读 30k 不该落盘（阈值 40,000）——\
+            "lines 精读 30k 不该落盘（阈值 64,000）——\
              体量由模型参数决定，累积量交给 L1/L2，入库层不抢"
         );
-        // 兜底不丢：超过 read 工具上限（40k）仍会落盘
-        let huge = "y".repeat(50_000);
+        // 兜底不丢：超过 read 工具上限（64k）仍会落盘
+        let huge = "y".repeat(70_000);
         assert!(
             maybe_spill("read", "s1", &huge, Some("lines"), &p)
                 .await
                 .is_some(),
-            "lines 精读 50k 超过工具上限，仍应落盘（兜底不丢）"
+            "lines 精读 70k 超过工具上限，仍应落盘（兜底不丢）"
         );
         // 短段更不该落盘（落盘只会白多一次回读）
         let small = "y".repeat(3_000);
@@ -286,7 +286,7 @@ mod spill_tests {
         let dir = spill_dir("s_spill_exempt");
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let locator = dir.join("read_x.json").display().to_string();
-        let big = "y".repeat(30_000);
+        let big = "y".repeat(40_000);
         let paths = vec![locator.clone()];
         let r = maybe_spill("read", "s_spill_exempt", &big, Some("full"), &paths).await;
         assert!(r.is_none(), "read spill 文件应豁免 spill: {r:?}");
@@ -300,7 +300,7 @@ mod spill_tests {
     #[tokio::test]
     async fn non_content_tool_threshold_by_size() {
         let small = "y".repeat(1_000);
-        let big = "y".repeat(20_000);
+        let big = "y".repeat(24_000);
         let (m, p) = no_read();
         assert!(
             maybe_spill("done", "s1", &small, m, &p).await.is_none(),
@@ -634,7 +634,7 @@ mod spill_tests {
     /// base64 体积不得参与计量 —— 否则一张图必然越过门槛、整个信封被预览替换掉。
     #[tokio::test]
     async fn inline_image_payload_is_not_spilled_by_its_base64() {
-        // 一张 200 KB 的图 ≈ 26 万字符 base64，远超 read 门槛（12,000）
+        // 一张 200 KB 的图 ≈ 26 万字符 base64，远超 read 门槛（32,000）
         let payload = serde_json::to_string(&crate::mcp::envelope::ToolEnvelope::success(
             "call_img",
             "read",

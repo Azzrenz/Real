@@ -118,7 +118,9 @@ mod tests {
         ModelSpec {
             id: id.into(),
             label: label.map(|s| s.to_string()),
+            desc: None,
             max_output_tokens: 8192,
+            context_window: 0,
         }
     }
 

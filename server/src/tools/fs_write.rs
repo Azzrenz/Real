@@ -278,6 +278,8 @@ impl BuiltinTool for WriteTool {
     }
 
     async fn run(&self, raw_args: Value) -> Result<String, String> {
+        // 别名归一（`file` → `path`）：与 modify 的入参名对调，模型混用时不该被判缺参。
+        let raw_args = crate::tools::contract::lift_target_path("write", raw_args);
         let args = validate(&self.input_schema(), &raw_args).map_err(|e| err_text(&e))?;
         let path = resolve_guarded(args["path"].as_str().unwrap()).map_err(|e| err_text(&e))?;
         if crate::path::is_sensitive(&path) {
@@ -1031,6 +1033,23 @@ fn find_ambiguous_hint(content: &str, find: &str, count: usize) -> String {
                 .join("、")
         }
     );
+    // 候选清单：行号 + 该行真实文本。
+    // 只给行号等于"知道有 7 处、但不知道是哪一处"，模型还得再 read 一遍才能选——
+    // 这一遍是纯浪费（它刚 read 过，只是没记住行号）。把每处首行原文贴出来，
+    // 模型通常**不用再读**就能认出目标，直接在下一轮写 line 模式。
+    let c_lines: Vec<&str> = content.lines().collect();
+    let mut cand = String::new();
+    for ln in &line_nos {
+        if let Some(text) = c_lines.get(ln.saturating_sub(1)) {
+            let t: String = text.trim().chars().take(90).collect();
+            if !t.is_empty() {
+                cand.push_str(&format!("\n  L{ln}: {t}"));
+            }
+        }
+    }
+    if !cand.is_empty() {
+        hint.push_str(&format!("\n各处首行（照抄目标那一处即可定位）：{cand}"));
+    }
     // 回灌第一个匹配位置附近（前后 12 行）的真实内容
     if let Some(pos) = first_pos {
         let start = content[..pos].rfind('\n').map(|p| p + 1).unwrap_or(0);

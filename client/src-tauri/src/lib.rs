@@ -2,6 +2,8 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+mod voice;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -9,11 +11,10 @@ use std::os::windows::process::CommandExt;
 /// 而 real-server.exe / git 都是控制台程序——直接 spawn 时系统会为它单开一个黑色 cmd 窗口。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::Manager;
 
 /// 探测 8943 端口是否已有后端在监听（坑位 J52：客户端启动时自动拉起后端，
 /// 否则重启电脑后只开客户端 → 前端所有 API 请求 Failed to fetch）
@@ -98,13 +99,13 @@ pub fn run() {
             if let Err(e) = setup_tray(app.handle()) {
                 eprintln!("[real] 托盘创建失败: {e}");
             }
+            // 语音识别服务（faster-whisper，本机 loopback:8947）：启动即后台拉起+预热模型，
+            // 第一个 Ctrl+D 不用等冷启动。
+            voice::ensure_voice_service();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             open_skill_window,
-            open_dock_window,
-            dock_set_docked,
-            dock_fit,
             workspace_root,
             set_workspace,
             list_recent_files,
@@ -118,37 +119,18 @@ pub fn run() {
             open_external_path,
             git_state,
             git_commit,
-            progress_index
+            progress_index,
+            voice::voice_transcribe
         ])
-        // 窗口事件分三路：
-        // - main：关闭改为隐藏到托盘（不退出进程）；移动 / 改尺寸时把侧栏吸附过去。
-        // - right-dock：被移动时若处于停靠态就拉回接缝（拖了等于没拖，这才真正堵住拖拽分离）；
-        //   被改尺寸时判断这一下是"用户拉边"还是"程序设的"。
-        // - 其它（技能详情）：不拦关闭，否则就成了"关不掉的隐形窗"。
-        .on_window_event(|window, event| match window.label() {
-            "main" => match event {
-                tauri::WindowEvent::CloseRequested { api, .. } => {
+        // 主窗口关闭改为隐藏到托盘（不退出进程）。
+        // 技能详情等其它窗口不拦关闭，否则就成了"关不掉的隐形窗"。
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
-                    sync_dock(window.app_handle());
-                }
-                _ => {}
-            },
-            DOCK_WIN_LABEL => match event {
-                tauri::WindowEvent::Moved(_) => {
-                    // 停靠态拉回接缝；分离态 sync_dock 自身是 no-op，所以照样能自由移动。
-                    sync_dock(window.app_handle());
-                }
-                tauri::WindowEvent::Resized(_) => {
-                    if let Some(d) = window.app_handle().get_webview_window(DOCK_WIN_LABEL) {
-                        note_dock_width(&d);
-                    }
-                }
-                _ => {}
-            },
-            _ => {}
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -271,352 +253,15 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 }
 
 // ============================================================================
-//  右侧栏（独立窗口 right-dock）
+//  结果区与文件预览要用的读取命令
 //
-//  它是一个**独立 webview**（同一份前端 bundle，靠 Rust 注入的 `__REAL_DOCK__` 被
-//  main.tsx 分流到 DockWindow），紧贴主窗口右缘。之所以由 Rust 建窗而不是前端
-//  `new WebviewWindow`：这样不必给主窗口开建窗权限，几何也只有一处实现。
-//
-//  两条贯穿全部代码的规则：
-//  ① **几何全程物理像素**。常量（380 / 260 / 9 / 32 / 320）是逻辑像素，用时乘当前
-//     显示器的 scale；逻辑单位只允许出现在"必须收逻辑单位的 API"那一个点上。
-//     混用就是"聊天窗在显示器 2、侧栏开到显示器 1"那类 bug 的来源。
-//  ② **几何只有一处实现**（`dock_geometry`）。打开、唤起、吸附、换文件全部走它，
-//     前端不得自行计算位置或宽度。
-// ============================================================================
-
-/// 侧栏窗口的固定标签：只开一个，重复点按只是唤起。
-/// 前端 `app/dock/changedFiles.ts` 里的 `DOCK_LABEL` 必须与它同值。
-const DOCK_WIN_LABEL: &str = "right-dock";
-
-/// 侧栏面板的默认宽度（逻辑像素）。
-const DOCK_WIDTH: f64 = 380.0;
-
-/// 面板与聊天面板之间的缝（逻辑像素）。
-const DOCK_GAP: f64 = 9.0;
-
-/// 窗口上 / 右 / 下留给 CSS 阴影的透明留边（逻辑像素）。
-/// ⚠️ **必须与前端 `tokens.css` 的 `--dock-pad` 同值**——那边用 `inset: pad pad pad 0`
-/// 把面板摆进这圈透明边里，两边不一致就会露出空白或者裁掉阴影。
-/// 左侧刻意不留（`inset` 第四项为 0）：那一边是接缝，窗口左缘与面板左缘重合。
-const DOCK_SHADOW_PAD: f64 = 32.0;
-
-/// 面板最小宽度（逻辑像素）。低于它列表项和工具卡会挤成一团。
-const DOCK_MIN_PANEL_WIDTH: f64 = 260.0;
-
-/// 面板最小高度（逻辑像素）。
-const DOCK_MIN_PANEL_HEIGHT: f64 = 320.0;
-
-/// 内容类型偏好宽度（逻辑像素）：PDF 要一页纸的宽度，HTML 报告是"一个页面"、
-/// 窄了会立刻触发它自己的响应式折叠，其余（列表 / 文本 / 代码 / 图片）用默认 380。
-const DOCK_W_PDF: f64 = 560.0;
-const DOCK_W_HTML: f64 = 760.0;
-
-/// 用户自己拉出来的面板宽度（逻辑像素）。0 = 还没拉过。
-/// **必须记住**：吸附逻辑每次都重设窗口尺寸，不记住的话用户拉宽一次、主窗口一动就弹回默认。
-static DOCK_WIDTH_OVERRIDE: AtomicI64 = AtomicI64::new(0);
-
-/// 内容类型偏好宽度（逻辑像素）。0 = 无偏好（用默认）。
-static DOCK_KIND_W: AtomicI64 = AtomicI64::new(0);
-
-/// 最近一次由**程序**设给侧栏的窗口宽度（物理像素）。
-/// 用来区分"用户拉的"和"程序设的"：不能用"正在同步中"这类标志位——
-/// `Resized` 是异步投递的，等它到的时候标志位早就清掉了。
-/// **改成"和刚设过的值比一比"，天然没有时序问题。**
-static DOCK_LAST_IMPOSED_W: AtomicI64 = AtomicI64::new(-1);
-
-/// 是否处于停靠态。分离后窗口自由浮动，不再吸附、不再被落位。
-static DOCK_DOCKED: AtomicBool = AtomicBool::new(true);
-
-/// 建窗互斥。原先"查在不在 → 没有就建"两步之间没有互斥，点两下（或热区双击）时
-/// 两次调用**双双**查完都看不到窗口，于是各建一个；同标签的第二个进注册表，
-/// 第一个就变成任何 IPC 都够不着的**孤儿窗口**（它里面的按钮改的是另一个窗口的状态，
-/// 用户体验就是"点了没反应、回不去了"）。拿锁后再查一次，第二个调用自然走唤起分支。
-static DOCK_CREATE_LOCK: Mutex<()> = Mutex::new(());
-
-/// 面板此刻应有的宽度（逻辑像素）：用户拖过的值 > 内容类型偏好 > 默认。
-fn dock_width() -> f64 {
-    let over = DOCK_WIDTH_OVERRIDE.load(Ordering::Relaxed);
-    if over > 0 {
-        return over as f64;
-    }
-    let kind = DOCK_KIND_W.load(Ordering::Relaxed);
-    if kind > 0 {
-        return kind as f64;
-    }
-    DOCK_WIDTH
-}
-
-/// 记录"现在看的是什么"，据此给宽度偏好。`None`（回到列表）表示没有偏好。
-fn set_dock_kind(path: Option<&str>) {
-    let w = match path {
-        None => 0,
-        Some(p) => {
-            let ext = p.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            match ext.as_str() {
-                "pdf" => DOCK_W_PDF as i64,
-                "html" | "htm" => DOCK_W_HTML as i64,
-                _ => 0,
-            }
-        }
-    };
-    DOCK_KIND_W.store(w, Ordering::Relaxed);
-}
-
-/// 侧栏相对主窗口的几何，**以物理像素返回**：(x, y, width, height)——这是**窗口**的矩形，
-/// 不是可见面板的；面板在窗口内上 / 右 / 下各缩进 `DOCK_SHADOW_PAD`、左为 0。
-///
-/// 三条关系：
-/// - **位置取 `outer_position`**：虚拟桌面绝对坐标，跨屏成立（`inner_position` 是相对坐标，
-///   拖到副屏会算错，这正是"拖到第二屏就断开"的原因）；
-/// - **尺寸取 `inner_size`**：`outer_size` 比它宽出两倍阴影，拿它算贴边会把侧栏推出去；
-/// - **两者直接相加，不做补偿**：`outer_position` 对无边框窗口就等于客户区原点，
-///   阴影画在窗口之外、不改变外框坐标。
-///
-/// 落位按**有序梯度**让路（放不下时先让谁）：
-/// ① 贴缝、宽度给足 → ② 贴缝、变窄到刚好放得下 → ③ 保住最小宽、右缘对齐工作区右缘
-/// （此时压住聊天面板一小条——"看得见的遮挡"优于"看不见的移出屏幕"）
-/// → ④ 取不到显示器信息则退回"不做避让"的旧算法（宁可位置不完美，也不能不画）。
-/// 垂直方向取"主窗口 ∩ 工作区"：常态下严格同顶同高；被拖出屏幕时可见性优先于对齐。
-fn dock_geometry(app: &tauri::AppHandle) -> (i32, i32, u32, u32) {
-    let fallback = (1200, 80, (DOCK_WIDTH + DOCK_SHADOW_PAD) as u32, 720);
-    let Some(main) = app.get_webview_window("main") else {
-        return fallback;
-    };
-    let (Ok(pos), Ok(size), Ok(scale)) = (
-        main.outer_position(),
-        main.inner_size(),
-        main.scale_factor(),
-    ) else {
-        return fallback;
-    };
-    if scale <= 0.0 {
-        return fallback;
-    }
-    let s = scale as f64;
-    let want = dock_width() * s;
-    let pad = (DOCK_SHADOW_PAD * s).round() as i32;
-    let gap = (DOCK_GAP * s).round() as i32;
-    let min_panel = DOCK_MIN_PANEL_WIDTH * s;
-    let min_h = DOCK_MIN_PANEL_HEIGHT * s;
-
-    // 面板左缘 = 主窗口客户区右缘 + gap；窗口左缘与它重合（左侧不留边）。
-    let seam = pos.x + size.width as i32 + gap;
-
-    // 聊天面板所在那块显示器的工作区（已避让任务栏），物理像素。
-    let work = main.current_monitor().ok().flatten().map(|m| {
-        let p = m.position();
-        let sz = m.size();
-        (p.x, p.y, p.x + sz.width as i32, p.y + sz.height as i32)
-    });
-
-    let (panel_left, panel_w) = match work {
-        // ① 放得下：贴缝，宽度给足
-        Some((_, _, wr, _)) if (wr - seam) as f64 >= want + pad as f64 => (seam as f64, want),
-        // ② 放不下但还容得下最小宽：贴缝，变窄——面板与聊天面板的关系不变
-        Some((_, _, wr, _)) if (wr - seam - pad) as f64 >= min_panel => {
-            (seam as f64, (wr - seam - pad) as f64)
-        }
-        // ③ 再窄就不可用了：保住最小宽，右缘贴工作区右缘
-        Some((wl, _, wr, _)) => ((wr as f64 - min_panel - pad as f64).max(wl as f64), min_panel),
-        // ④ 拿不到显示器信息：退回不避让
-        None => (seam as f64, want),
-    };
-
-    let (panel_top, panel_h) = match work {
-        Some((_, wt, _, wb)) => {
-            let top = pos.y.max(wt);
-            let bottom = (pos.y + size.height as i32).min(wb);
-            (top as f64, ((bottom - top) as f64).max(min_h))
-        }
-        None => (pos.y as f64, size.height as f64),
-    };
-
-    // 窗口整体上移一圈：上下各留 pad 给阴影，面板顶才与主窗口顶对齐。
-    let x = panel_left.round() as i32;
-    let y = panel_top.round() as i32 - pad;
-    let w = (panel_w.round() as i32 + pad).max(1) as u32;
-    let h = (panel_h.round() as i32 + pad * 2).max(1) as u32;
-    (x, y, w, h)
-}
-
-/// 记账 + 落位。**先记账再设尺寸**：`Resized` 虽是异步投递，但万一同步回来，
-/// `note_dock_width` 会把它当成"用户拉边"白白记一笔宽度覆盖值。
-fn place_dock(dock: &tauri::WebviewWindow, x: i32, y: i32, w: u32, h: u32) {
-    DOCK_LAST_IMPOSED_W.store(w as i64, Ordering::Relaxed);
-    let _ = dock.set_position(PhysicalPosition::new(x, y));
-    let _ = dock.set_size(PhysicalSize::new(w, h));
-}
-
-/// 算几何并落位（不做"已在目标上"的短路）。
-fn apply_dock_geometry(app: &tauri::AppHandle, dock: &tauri::WebviewWindow) {
-    let (x, y, w, h) = dock_geometry(app);
-    place_dock(dock, x, y, w, h);
-}
-
-/// 把侧栏吸附回它此刻该在的位置与大小。**已分离时是 no-op**。
-/// 由主窗口的 `Moved` / `Resized` 触发，也由侧栏自己的 `Moved` 触发（后者用来堵住拖拽分离）。
-fn sync_dock(app: &tauri::AppHandle) {
-    if !DOCK_DOCKED.load(Ordering::Relaxed) {
-        return;
-    }
-    let Some(dock) = app.get_webview_window(DOCK_WIN_LABEL) else {
-        return;
-    };
-    let (x, y, w, h) = dock_geometry(app);
-    // `set_position` 会再触发一次 `Moved` 回到这里，所以先比目标：已经在目标上就什么都不做，
-    // 否则就是自己触发自己的死循环。
-    if let (Ok(p), Ok(s)) = (dock.outer_position(), dock.inner_size()) {
-        if p.x == x && p.y == y && s.width == w && s.height == h {
-            return;
-        }
-    }
-    place_dock(&dock, x, y, w, h);
-}
-
-/// 侧栏被改尺寸时判断：这一下是**用户拉的**（记进宽度覆盖值），还是程序设的（忽略）。
-/// 判据只有一个——和刚设过的值比：差 ≤ 2px 就是自己设的。
-fn note_dock_width(dock: &tauri::WebviewWindow) {
-    let (Ok(scale), Ok(size)) = (dock.scale_factor(), dock.inner_size()) else {
-        return;
-    };
-    if scale <= 0.0 {
-        return;
-    }
-    let w = size.width as i64;
-    if (w - DOCK_LAST_IMPOSED_W.load(Ordering::Relaxed)).abs() <= 2 {
-        return;
-    }
-    // 窗口宽 = 面板宽 + 一圈阴影留边（只在右侧）。低于下限的值当噪声丢弃
-    // （最小化 / 还原会报 0 之类的大小）。
-    let panel = w as f64 / scale - DOCK_SHADOW_PAD;
-    if panel < DOCK_MIN_PANEL_WIDTH {
-        return;
-    }
-    DOCK_WIDTH_OVERRIDE.store(panel.round() as i64, Ordering::Relaxed);
-}
-
-/// 打开（或唤起）右侧栏，可选地把一个文件送进去。
-///
-/// 传 `path` 而窗口已存在时只是唤起——初始化脚本不会重跑，改走 `dock:open-file` 事件把
-/// 新路径送进去；新窗则靠注入的 `__REAL_DOCK_FILE__` 在渲染前就有值，前端不必再问一次。
-///
-/// `focus: false` 只显示、不抢前台：产物落盘自动打开走这条路（面板是独立系统窗口，
-/// 运行中把它拽到前面会打断用户正在打的字 / 正在读的东西）；用户点路径来时保持默认。
-#[tauri::command]
-async fn open_dock_window(
-    app: tauri::AppHandle,
-    path: Option<String>,
-    focus: Option<bool>,
-) -> Result<String, String> {
-    // 内容类型偏好必须在**算几何之前**写进去，否则第一次算出来还是默认宽度。
-    set_dock_kind(path.as_deref());
-
-    let init = format!(
-        "window.__REAL_DOCK__ = true; window.__REAL_DOCK_FILE__ = {};",
-        serde_json::to_string(&path).map_err(|e| e.to_string())?
-    );
-
-    // 查在不在 + 建出来整段串行，堵住并发建窗（同标签孤儿窗口的成因）。
-    // 函数体内没有 `.await`，不存在跨 await 持锁的问题。
-    let _guard = DOCK_CREATE_LOCK.lock().map_err(|_| "侧栏建窗锁已中毒")?;
-
-    if let Some(w) = app.get_webview_window(DOCK_WIN_LABEL) {
-        // 唤起时重新吸附：期间主窗口可能被移动或改过大小，直接 show 会停在旧位置。
-        DOCK_DOCKED.store(true, Ordering::Relaxed);
-        apply_dock_geometry(&app, &w);
-        let _ = w.show();
-        let _ = w.unminimize();
-        if focus.unwrap_or(true) {
-            let _ = w.set_focus();
-        }
-        let _ = w.emit("dock:docked-changed", true);
-        if let Some(p) = path {
-            let _ = w.emit("dock:open-file", p);
-        }
-        return Ok(DOCK_WIN_LABEL.to_string());
-    }
-
-    // 先以最小尺寸、**不可见**地建出来，再用物理像素摆到位、最后 show：
-    // 构建器的 position / inner_size 收的是**逻辑像素**，而新窗口还没落到任何显示器上，
-    // 那个逻辑值会被主显示器的缩放去还原 —— 两块屏缩放不同就会先闪在隔壁那块上。
-    let main = app
-        .get_webview_window("main")
-        .ok_or("主窗口不在，无法挂载侧栏")?;
-    let min_w = DOCK_MIN_PANEL_WIDTH + DOCK_SHADOW_PAD;
-    let dock = tauri::WebviewWindowBuilder::new(
-        &app,
-        DOCK_WIN_LABEL,
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    // 挂成主窗口的子窗口。不挂的话它是自由顶层窗口，OS 只按点击先后排 z 序——
-    // 多开一个窗口就会出现"这里聊天压侧栏、那里侧栏压聊天"的穿插。
-    // 子窗口始终留在父窗口的 z 序栈里，这才是"面板挂在主窗口上"该有的行为。
-    .parent(&main)
-    .map_err(|e| format!("设置侧栏父窗口失败: {e}"))?
-    .title("Real 侧栏")
-    .inner_size(min_w, DOCK_MIN_PANEL_HEIGHT)
-    // 最小宽度只有一处定义：面板下限 + 一圈阴影留边。
-    .min_inner_size(min_w, DOCK_MIN_PANEL_HEIGHT)
-    .visible(false)
-    .decorations(false)
-    // 系统阴影关、CSS 阴影开：系统阴影画在窗口矩形**之外**，两窗相邻时谁在上面谁就
-    // 盖掉对方的阴影，点一下两侧就翻一次；CSS 阴影画在自己窗口内的透明留边里，不跟邻居抢。
-    .shadow(false)
-    // 透明，圆角和那圈留边才看得见：否则 webview 会画一整块不透明矩形把它们裁掉。
-    .transparent(true)
-    .initialization_script(init)
-    .build()
-    .map_err(|e| format!("创建侧栏窗口失败: {e}"))?;
-
-    DOCK_DOCKED.store(true, Ordering::Relaxed);
-    apply_dock_geometry(&app, &dock);
-    let _ = dock.show();
-    if focus.unwrap_or(true) {
-        let _ = dock.set_focus();
-    }
-    Ok(DOCK_WIN_LABEL.to_string())
-}
-
-/// 切换停靠 / 分离。**这是唯一的入口**——拖拽分离已被取消（拖了会被拉回接缝）。
-#[tauri::command]
-async fn dock_set_docked(app: tauri::AppHandle, docked: bool) -> Result<(), String> {
-    DOCK_DOCKED.store(docked, Ordering::Relaxed);
-    if docked {
-        // 重新吸附：分离期间主窗口可能已经移动或改过大小。
-        sync_dock(&app);
-    }
-    if let Some(w) = app.get_webview_window(DOCK_WIN_LABEL) {
-        let _ = w.emit("dock:docked-changed", docked);
-    }
-    Ok(())
-}
-
-/// 面板里换了文件（或返回列表）时重算宽度并落位：只变宽、不变形，也绝不改高度。
-/// 不显示、不抢焦点、不发事件——它只是几何的跟随者。
-#[tauri::command]
-async fn dock_fit(app: tauri::AppHandle, path: Option<String>) -> Result<(), String> {
-    set_dock_kind(path.as_deref());
-    // 分离态是自由浮动的窗口，不该被重新摆位。
-    if !DOCK_DOCKED.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-    if let Some(w) = app.get_webview_window(DOCK_WIN_LABEL) {
-        apply_dock_geometry(&app, &w);
-    }
-    Ok(())
-}
-
-// ============================================================================
-//  侧栏三个面板与文件预览要用的读取命令
-//
-//  这些都是**只读**的：侧栏是"证据台"，它把工作区里已有的东西摊开给用户看，
+//  这些都是**只读**的：结果区是"证据台"，它把工作区里已有的东西摊开给用户看，
 //  不在这里生成、不在这里修改。
 // ============================================================================
 
 /// 工作区根。默认是**进程的工作目录**；`set_workspace` 可以覆盖它——
 /// 壳层不去猜"用户的项目在哪"，那是主窗口（知道当前任务）的事。
-static DOCK_WORKSPACE: Mutex<Option<String>> = Mutex::new(None);
+static WORKSPACE_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 
 /// 递归时要跳过的目录名。它们要么是依赖、要么是构建产物、要么是运行期数据——
 /// 扫进去只会让"工作空间概览"又慢又没意义（一个 node_modules 就能压倒整个项目）。
@@ -690,7 +335,7 @@ fn recent_entry(path: &std::path::Path, name: String, meta: &std::fs::Metadata) 
 /// 工作区根：`set_workspace` 设过的优先，否则用进程的工作目录。
 #[tauri::command]
 async fn workspace_root() -> Result<String, String> {
-    if let Some(p) = DOCK_WORKSPACE.lock().ok().and_then(|g| g.clone()) {
+    if let Some(p) = WORKSPACE_OVERRIDE.lock().ok().and_then(|g| g.clone()) {
         if !p.trim().is_empty() {
             return Ok(p);
         }
@@ -704,7 +349,7 @@ async fn workspace_root() -> Result<String, String> {
 #[tauri::command]
 async fn set_workspace(path: String) -> Result<(), String> {
     let p = path.trim().to_string();
-    if let Ok(mut g) = DOCK_WORKSPACE.lock() {
+    if let Ok(mut g) = WORKSPACE_OVERRIDE.lock() {
         *g = if p.is_empty() { None } else { Some(p) };
     }
     Ok(())

@@ -21,6 +21,9 @@ mod tests {
             thinking_effort: "medium".into(),
             provider_keys: HashMap::new(),
             provider_bases: HashMap::new(),
+            model_efforts: HashMap::new(),
+            computer_use: true,
+            computer_use_mode: "background".into(),
         }
     }
 
@@ -259,4 +262,20 @@ mod tests {
         assert!(is_complex_input("帮我修复"), "含「修复」⇒ 复杂");
         assert!(is_complex_input("run cargo build"), "含 cargo ⇒ 复杂");
     }
+}
+
+#[test]
+fn 按模型档位优先于全局规则_off仍然最优先() {
+    let mut prefs = std::collections::HashMap::new();
+    prefs.insert("deepseek-flash".to_string(), "max".to_string());
+    // 全局 auto + 短输入（启发式会给 low），该模型设了 max → 用 max
+    assert_eq!(crate::config::settings::resolve_effort_for("deepseek-flash", "auto", "low", "你好", &prefs), "max");
+    // 未单独设过的模型按厂商官方默认档：GLM 始终思考默认 max，DeepSeek 默认 high
+    assert_eq!(crate::config::settings::resolve_effort_for("glm-5.3-flash", "auto", "low", "你好", &prefs), "max");
+    assert_eq!(crate::config::settings::resolve_effort_for("deepseek-flash", "auto", "low", "你好", &std::collections::HashMap::new()), "high");
+    // thinking_mode=off 是无条件关思考，压过单模型档位
+    assert_eq!(crate::config::settings::resolve_effort_for("deepseek-flash", "off", "low", "你好", &prefs), "none");
+    // 非法值不进结果
+    prefs.insert("glm-5.3-flash".to_string(), "weird".to_string());
+    assert_eq!(crate::config::settings::resolve_effort_for("glm-5.3-flash", "on", "low", "你好", &prefs), "max");
 }

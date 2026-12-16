@@ -99,12 +99,6 @@
   /* The dock's outer edge. Heavier than --border on purpose: that one separates surfaces inside a
      window, this one is the window's own silhouette against the desktop. */
   --dock-border: rgba(255, 255, 255, 0.14);
-  /* Room the dock window leaves around its visible panel for its own CSS shadow, sized so the
-     blur can finish inside it -- a shadow clipped mid-fade ends in a visible hard line.
-     Must match DOCK_SHADOW_PAD in src-tauri/src/lib.rs: the window is sized from that constant and
-     this is the inset the panel sits at inside it. */
-  --dock-pad: 32px;
-  --dock-shadow: rgba(0, 0, 0, 0.42);
   --scroll-thumb-strong: rgba(255, 255, 255, 0.28);
   --scroll-thumb-soft: rgba(255, 255, 255, 0.13);
   --border-soft: rgba(255, 255, 255, 0.08);
@@ -227,16 +221,6 @@
   /* The dock's outer edge. Heavier than --border on purpose: that one separates surfaces inside a
      window, this one is the window's own silhouette against the desktop. */
   --dock-border: rgba(0, 0, 0, 0.18);
-  /* Room the dock window leaves around its visible panel for its own CSS shadow, sized so the
-     blur can finish inside it -- a shadow clipped mid-fade ends in a visible hard line.
-     Must match DOCK_SHADOW_PAD in src-tauri/src/lib.rs: the window is sized from that constant and
-     this is the inset the panel sits at inside it. */
-  --dock-pad: 32px;
-  /* Alpha fitted to the main window's system shadow, measured off a screenshot against a flat
-     background: it darkens by ~12% 4px out, ~7% at 10px and ~2.5% at 20px. The dock's shadow has to
-     reproduce that same curve -- an earlier stack of three overlapping shadows hit 19% at 4px, so it
-     read as a heavier, larger halo than the window it sits next to. */
-  --dock-shadow: rgba(0, 0, 0, 0.29);
   --scroll-thumb-strong: rgba(0, 0, 0, 0.12);
   --scroll-thumb-soft: rgba(0, 0, 0, 0.10);
   --border-soft: rgba(0, 0, 0, 0.09);

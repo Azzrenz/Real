@@ -106,3 +106,42 @@ mod compress_image_tests {
         assert!(compress_image_large(b"not an image at all").is_none(), "损坏输入应安全降级");
     }
 }
+
+#[cfg(test)]
+mod attachment_only_tests {
+    use super::*;
+
+    #[test]
+    fn image_only_has_no_empty_text_block() {
+        let blocks = message_content_blocks("", &[json!({"type": "input_image"})], "（图片）");
+        assert_eq!(blocks.len(), 2, "一条图片块 + 一条可见文本块，不能多出空文本块");
+        assert_eq!(blocks[0]["text"], "（图片）");
+        assert_eq!(blocks[1]["type"], "input_image");
+    }
+
+    #[test]
+    fn image_only_agent_text_has_no_leading_blank_lines() {
+        let s = agent_input_text("", &["📎 a.png（图片，已保存）".to_string()]);
+        assert_eq!(s, "📎 a.png（图片，已保存）", "不该带 \\n\\n 前缀");
+        let plain = agent_input_text("看这张图", &[]);
+        assert_eq!(plain, "看这张图");
+        let both = agent_input_text("看这张图", &["📎 a.png".to_string()]);
+        assert!(both.starts_with("看这张图\n\n📎 a.png"));
+    }
+
+    #[test]
+    fn placeholder_describes_attachment_kinds() {
+        assert_eq!(
+            attachment_placeholder(&[json!({"kind": "image"})]),
+            "（图片）"
+        );
+        assert_eq!(
+            attachment_placeholder(&[json!({"kind": "image"}), json!({"kind": "image"})]),
+            "（图片 ×2）"
+        );
+        assert_eq!(
+            attachment_placeholder(&[json!({"kind": "image"}), json!({"kind": "file"})]),
+            "（附件）"
+        );
+    }
+}

@@ -15,13 +15,29 @@ const ACTIVATE_MIN_HITS: i32 = 2;
 /// 关键词激活的扫描窗口（**回合条数**）。
 const ACTIVATE_WINDOW: i64 = 30;
 
-/// 记录一轮完成的回合日志（收敛 Ok 路径调用；失败静默——日志不能影响主流程）
+/// 一轮的用量账（0022）。逐笔入账、事后不重算——存的是**当时**按当时价目算出的一笔。
+#[derive(Debug, Clone, Default)]
+pub struct TurnUsage {
+    pub cost_yuan: f64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_tokens: i64,
+    /// 本会话绑定的 Agent（空 = 默认人格）
+    pub agent_id: String,
+    pub model: String,
+}
+
+/// 记录一轮完成的回合日志（收敛 Ok 路径调用；失败静默——日志不能影响主流程）。
+///
+/// 为什么要落库：`CostTracker` 只在内存 + SSE 里活，界面刷新一次账就没了——
+/// 工作台的「账本」与「按 Agent 花费」没有历史可画（见方案 §2.2 的 P0 硬缺口）。
 pub async fn record_turn(
     pool: &SqlitePool,
     session_id: &str,
     user_input: &str,
     answer: &str,
     changed_files: &[String],
+    usage: &TurnUsage,
 ) -> AppResult<()> {
     let seq: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM turn_logs WHERE session_id = ?1",
@@ -33,8 +49,10 @@ pub async fn record_turn(
         + 1;
     let keywords = extract_keywords(user_input, changed_files);
     sqlx::query(
-        "INSERT INTO turn_logs (session_id, seq, user_input, answer_digest, keywords, files, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO turn_logs
+             (session_id, seq, user_input, answer_digest, keywords, files, created_at,
+              cost_yuan, input_tokens, output_tokens, cached_tokens, agent_id, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )
     .bind(session_id)
     .bind(seq)
@@ -43,6 +61,12 @@ pub async fn record_turn(
     .bind(serde_json::to_string(&keywords).unwrap_or_else(|_| "[]".into()))
     .bind(serde_json::to_string(changed_files).unwrap_or_else(|_| "[]".into()))
     .bind(repos_now())
+    .bind(usage.cost_yuan)
+    .bind(usage.input_tokens)
+    .bind(usage.output_tokens)
+    .bind(usage.cached_tokens)
+    .bind(usage.agent_id.trim())
+    .bind(usage.model.trim())
     .execute(pool)
     .await?;
     Ok(())

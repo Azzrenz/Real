@@ -8,6 +8,7 @@
  *  -- so grepping the codebase for t('...') will NOT find them. Add them here by hand. */
 
 export const enTools: Record<string, string> = {
+  '图像': 'Images',
   // ── Tool names: TOOL_LABEL_ZH, plus the fallbacks in toolActionZh ──────────
   '读取': 'Read',
   '写入': 'Write',

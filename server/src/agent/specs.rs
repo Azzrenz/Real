@@ -25,7 +25,7 @@ struct Spec {
 }
 
 /// 规范注册表（编译期嵌入，避免运行时扫描文件系统）
-static REGISTRY: [Spec; 19] = [
+static REGISTRY: [Spec; 20] = [
         Spec {
             id: "SP-SHELL",
             summary: summary!("SP-SHELL"),
@@ -182,6 +182,20 @@ static REGISTRY: [Spec; 19] = [
             triggers: &[
                 "改", "修", "补", "调整", "替换", "编辑", "覆写", "重写", "行号", "转义",
                 "加个", "加一个", "find", "old",
+            ],
+        },
+        // 设计回路（程序性记忆）：不是"怎么画得好看"的灵感清单，而是可判定的约束 +
+        // 批评回路 + 记忆沉淀。语义层在 agent/memory/exocortex.rs，确定性数值门在 design_lint。
+        Spec {
+            id: "SP-DESIGN",
+            summary: summary!("SP-DESIGN"),
+            rules: rule!("design_critique"),
+            triggers: &[
+                // 注意：不放裸 "ui"——"build/guide/require" 都含 ui，会误触发每个构建任务
+                "界面", "排版", "布局", "设计", "审美", "样式", "css", "配色", "间距",
+                "留白", "字阶", "字号", "字体", "栅格", "对齐", "层级", "组件", "卡片",
+                "按钮", "圆角", "阴影", "页面", "前端", "看板", "仪表盘", "响应式",
+                "design", "layout", "spacing", "typography", "theme", "tailwind",
             ],
         },
 ];

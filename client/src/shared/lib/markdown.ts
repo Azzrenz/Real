@@ -14,7 +14,9 @@ import rust from 'highlight.js/lib/languages/rust';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { t } from '../i18n';
 import { openExternal } from './openExternal';
-import { openInDock } from './openInDock';
+import { openInResults } from './openResults';
+import { absImagePath, assetUrl, isLocalFilePath, localPathOfFileUrl } from './media';
+import { useLightbox } from '../store/lightboxStore';
 
 // Registered one language at a time: the full bundle is ~1 MB, these eight cover every code block
 for (const [name, lang] of [
@@ -44,8 +46,49 @@ function normalizeBlockBoundaries(text: string): string {
 export function renderMarkdown(content: string): string {
   const normalized = normalizeBlockBoundaries(content ?? '');
   const raw = marked.parse(normalized, { async: false }) as string;
-  const clean = DOMPurify.sanitize(raw);
+  // 本地图片（`![图](D:/out/chart.png)` 或 HTML `<img src>`）：DOMPurify 会把非 http/data
+  // 的 src 当非法协议剥掉，路径就没了。先挪到 data-local-src（data-* 默认放行），净化完
+  // 再换成 asset 地址 —— 顺序反了就是"先被删掉、再无从恢复"。
+  const hasLocalImg = /<img\b/i.test(raw);
+  let toClean = raw;
+  if (hasLocalImg) {
+    const pre = new DOMParser().parseFromString(raw, 'text/html');
+    for (const img of [...pre.querySelectorAll('img')]) {
+      const rawSrc = img.getAttribute('src') ?? '';
+      // marked 会把 `D:\out\a.png` 里的反斜杠编码成 %5C，先解码再判定盘符。
+      let src = rawSrc;
+      try {
+        src = decodeURIComponent(rawSrc);
+      } catch {
+        /* 非法百分号编码：按原样判定 */
+      }
+      if (!isLocalFilePath(src)) {
+        // 相对路径（`artifacts/chart.png`）按工作区根解析；网页图 / data URL 不动。
+        const abs = absImagePath(src);
+        if (!abs) continue;
+        img.setAttribute('data-local-src', abs);
+        img.removeAttribute('src');
+        continue;
+      }
+      img.setAttribute('data-local-src', localPathOfFileUrl(src));
+      img.removeAttribute('src');
+    }
+    toClean = pre.body.innerHTML;
+  }
+  const clean = DOMPurify.sanitize(toClean);
   const doc = new DOMParser().parseFromString(clean, 'text/html');
+  for (const img of [...doc.querySelectorAll('img[data-local-src]')]) {
+    const p = img.getAttribute('data-local-src') ?? '';
+    const url = assetUrl(p);
+    if (!url) {
+      img.remove();
+      continue;
+    }
+    img.setAttribute('src', url);
+    img.setAttribute('data-img-path', p);
+    img.classList.add('md-img');
+    img.setAttribute('loading', 'lazy');
+  }
   for (const table of doc.querySelectorAll('table')) {
     const first = [...table.querySelectorAll('tbody tr')].map(
       (tr) => tr.querySelector('td')?.textContent?.trim() ?? '',
@@ -210,7 +253,7 @@ export function openPathFromEvent(
   const path = el.getAttribute('data-path');
   if (!path) return true;
   if (onOpenPath) onOpenPath(path);
-  else void openInDock(path);
+  else void openInResults(path);
   return true;
 }
 
@@ -230,18 +273,33 @@ export function openLinkFromEvent(e: ReactMouseEvent): boolean {
   if (/^https?:\/\//i.test(href)) {
     void openExternal(href);
   } else if (looksLikePath(href)) {
-    void openInDock(trimPathTail(href));
+    void openInResults(trimPathTail(href));
   }
   return true;
 }
 
-/** Single entry point for clicks inside rendered markdown: code-copy button, then path references,
- *  then links. All three live in injected HTML, so a container delegates here rather than binding
- *  an onClick to each node. */
+/** Single entry point for clicks inside rendered markdown: code-copy button, then image zoom,
+ *  then path references, then links. All of them live in injected HTML, so a container delegates
+ *  here rather than binding an onClick to each node. */
 export function handleProseClick(e: ReactMouseEvent, opts?: ProseClickOptions): void {
   if (copyCodeFromEvent(e)) return;
+  if (zoomImageFromEvent(e)) return;
   if (openPathFromEvent(e, opts?.onOpenPath)) return;
   openLinkFromEvent(e);
+}
+
+/** 正文里的图：点开大图。图片排在路径判定之前 —— 图片的 src 是 asset 地址，
+ *  先走路径分支只会把它当普通链接打开，永远到不了这里。 */
+export function zoomImageFromEvent(e: ReactMouseEvent): boolean {
+  const img = (e.target as HTMLElement)?.closest?.('img.md-img') as HTMLImageElement | null;
+  if (!img) return false;
+  e.preventDefault();
+  const url = img.getAttribute('src') ?? '';
+  if (!url) return true;
+  const path = img.getAttribute('data-img-path') ?? '';
+  const name = path.split(/[\\/]/).filter(Boolean).pop() || t('图片');
+  useLightbox.getState().open([{ url, name, ...(path ? { path } : {}) }]);
+  return true;
 }
 
 /** Copy handler for the code blocks above. Delegated because the button lives in raw HTML,

@@ -1,7 +1,7 @@
 import type { SseEvent } from '../../../../services/contracts';
 import type { ChatStoreState, Round, SessionChat } from '../../types';
 import { EMPTY_SESSION, finalizeNodes } from '../../lib/nodeFactory';
-import { staleForLive } from '../lib/live';
+import { runMsOf, staleForLive } from '../lib/live';
 import { runIdOf } from '../lib/runId';
 import { t } from '../../../../shared/i18n';
 
@@ -41,7 +41,7 @@ export function applySessionEvent(ctx: ApplyCtx): void {
             nodes: finalizeNodes(live.nodes, 'cancelled'),
             errorText: String(p.message ?? t('应用重启，任务被中断')),
             metrics: {
-              runMs: live.startedAt ? Math.max(0, Date.now() - new Date(live.startedAt).getTime()) : undefined,
+              runMs: runMsOf(live, event.ts),
             },
           };
           set({
@@ -73,7 +73,7 @@ export function applySessionEvent(ctx: ApplyCtx): void {
               nodes: finalizeNodes(live.nodes, cancelLike ? 'cancelled' : 'error'),
               errorText: errText,
               metrics: {
-                runMs: live.startedAt ? Math.max(0, Date.now() - new Date(live.startedAt).getTime()) : undefined,
+                runMs: runMsOf(live, event.ts),
               },
             };
             set({
@@ -128,7 +128,7 @@ export function applySessionEvent(ctx: ApplyCtx): void {
             nodes: finalizeNodes(live.nodes, 'cancelled'),
             errorText: String(p.message ?? t('任务被取消')),
             metrics: {
-              runMs: live.startedAt ? Math.max(0, Date.now() - new Date(live.startedAt).getTime()) : undefined,
+              runMs: runMsOf(live, event.ts),
             },
           };
           // replay and live share ONE rule: a cancel freezes and archives the round

@@ -319,7 +319,7 @@ fn verify_uses_compiled_spec_for_insert_after() {
         "insert_after": "    C;"
     });
     let (_, args) = super::compile_change_spec("x.cpp", &cs).expect("应能编译");
-    let v = super::verify_spec_from(&args);
+    let v = super::verify_spec_from(&args, "block");
     assert_eq!(v["find"], serde_json::json!("    A;\n    B;"), "find 应与执行一致");
     assert_eq!(
         v["replace"],
@@ -337,8 +337,10 @@ fn verify_uses_compiled_spec_for_insert_after() {
     // line 模式底层用 new，也要映射到 replace
     let cs3 = serde_json::json!({"mode":"line","line":5,"replace":"    Z;"});
     let (_, args3) = super::compile_change_spec("x.cpp", &cs3).expect("应能编译");
-    let v3 = super::verify_spec_from(&args3);
+    let v3 = super::verify_spec_from(&args3, "line");
     assert_eq!(v3["replace"], serde_json::json!("    Z;"), "line 模式的 new 要映射成 replace");
+    assert_eq!(v3["mode"], "line", "校验 spec 必须带上真实模式");
+    assert_eq!(v3["line"], 5, "行号要带上，校验回执才能说人话");
 }
 
 #[test]
@@ -576,5 +578,202 @@ mod bad_call_probe {
 
         assert!(code_retryable_with_change("MODIFY_ANCHOR_AMBIGUOUS"));
         assert!(code_retryable_with_change("MODIFY_PATH_NOT_FOUND"));
+    }
+}
+
+// ── 2026-11-08 事故回归：契约话术 / 错误回执 / 校验回执 ──
+// 注意：mode 必须显式声明是既定设计（HEAD 起如此），这里锁的是「话术别再骗模型」，
+// 不是把默认行为改掉。
+#[cfg(test)]
+mod modify_contract_regression {
+    use serde_json::json;
+
+    fn temp_file(tag: &str, content: &str) -> String {
+        let p = std::env::temp_dir().join(format!("modify_verify_{}_{}.rs", std::process::id(), tag));
+        std::fs::write(&p, content).unwrap();
+        p.display().to_string()
+    }
+
+    #[test]
+    fn missing_mode_still_means_block_but_error_teaches_the_fix() {
+        // 事故原样参数：{line, replace} 没写 mode。行为保持默认 block，
+        // 但错误必须给可直接抄的示例 + 可自愈码，别再让模型盲试两轮。
+        let cs = json!({"line": 349, "replace": "        assert!(ok);"});
+        let e = super::compile_change_spec("D:/Clef/a.rs", &cs).unwrap_err();
+        assert!(e.contains("MODIFY_PARAM_UNFILLED"), "错误必须带可自愈码：{e}");
+        assert!(e.contains("\"mode\":\"line\""), "示例必须把缺的 mode 写出来：{e}");
+        assert_eq!(crate::tools::contract::code_next_action("MODIFY_PARAM_UNFILLED"), "retry");
+    }
+
+    #[test]
+    fn explicit_line_mode_compiles_as_before() {
+        let cs = json!({"mode": "line", "line": 349, "replace": "x"});
+        let (tool, args) = super::compile_change_spec("a.rs", &cs).expect("显式 mode 应能编译");
+        assert_eq!(tool, "edit");
+        assert_eq!(args["replacements"][0]["line"], 349);
+    }
+
+    #[tokio::test]
+    async fn line_verify_speaks_about_lines_not_find() {
+        let f = temp_file("line", "one\nTWO\nthree\n");
+        let args = json!({"replacements": [{"line": 2, "new": "TWO"}], "file": f});
+        let cs = super::verify_spec_from(&args, "line");
+        let v = super::verify_applied(&f, &cs).await;
+        assert_eq!(v["mode"], "line");
+        assert_eq!(v["line"], 2);
+        assert!(v.get("find_gone").is_none(), "行替换不该输出 find_gone");
+        assert!(v["note"].as_str().unwrap_or("").contains("行"), "note 不能谎报 find 已消失：{v}");
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[tokio::test]
+    async fn append_style_verify_does_not_claim_find_disappeared() {
+        let f = temp_file("append", "head\n/// new\npub mod clip_edit;\npub mod event_menu;\n");
+        let args = json!({"replacements": [{
+            "find": "pub mod event_menu;",
+            "replace": "/// new\npub mod clip_edit;\npub mod event_menu;"
+        }], "file": f});
+        let cs = super::verify_spec_from(&args, "block");
+        let v = super::verify_applied(&f, &cs).await;
+        assert_eq!(v["find_gone"], false, "追加型 find 本来就该保留");
+        assert_eq!(v["verified"], true);
+        assert!(
+            !v["note"].as_str().unwrap_or("").contains("find 已消失"),
+            "note 不能与 find_gone=false 自相矛盾：{v}"
+        );
+        let _ = std::fs::remove_file(&f);
+    }
+}
+
+/// 契约层收口（2026-12-12）：两个"半填"与"拍平"的病，各用一条测试钉住。
+#[cfg(test)]
+mod contract_sink_tests {
+    use super::*;
+
+    const SRC: &str = "fn alpha() {\n    let x = 1;\n}\n";
+
+    fn tmp(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("modify_sink_{}_{}", std::process::id(), tag));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t.rs");
+        std::fs::write(&f, SRC).unwrap();
+        f.display().to_string()
+    }
+
+    /// 空 `change_spec` 必须在**契约层**被拦（而不是进引擎后让模型去翻文件系统）。
+    ///
+    /// 历史：模型给出完全空的 change_spec 时会一路走到引擎深处才报错，
+    /// 错误文案又指向文件内容，模型于是去 read/搜索，白烧一轮。
+    /// 把判据下沉到 schema 的 anyOf 后，错误直接点名"该补哪一种写法"。
+    #[tokio::test]
+    async fn empty_change_spec_is_rejected_by_contract_layer() {
+        let f = tmp("empty");
+        let e = ModifyTool.run(json!({"file": f, "change_spec": {}}))
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("MISSING_PARAM"),
+            "空 change_spec 应由契约层拦下（MISSING_PARAM）: {e}"
+        );
+        for k in ["find", "line", "mode", "description"] {
+            assert!(
+                e.contains(k),
+                "错误里必须列出合法写法 {k}，否则模型只能猜: {e}"
+            );
+        }
+        assert!(
+            !e.contains("MODIFY_INTENT_LOCATE_FAILED"),
+            "不该退回意图定位分支（那会把模型引向文件系统）: {e}"
+        );
+    }
+
+    /// **只给 description** 的调用必须仍然进引擎的意图定位兜底 —— 不许被 schema 的
+    /// anyOf 拦在门外。这条是上面那刀最危险的副作用，专门钉住。
+    #[tokio::test]
+    async fn description_only_still_reaches_intent_fallback() {
+        let f = tmp("desc_only");
+        let e = ModifyTool
+            .run(json!({"file": f, "change_spec": {"description": "把 alpha 改成返回 2"}}))
+            .await
+            .unwrap_err();
+        assert!(
+            !e.contains("MISSING_PARAM"),
+            "只给意图描述是**合法**写法（引擎会自动定位），不许在契约层拦死: {e}"
+        );
+        assert!(
+            e.contains("MODIFY_INTENT_"),
+            "应走到意图定位分支并回灌真实原文: {e}"
+        );
+    }
+
+    /// 内层精确码必须**原样透传**，不许被拍成中性桶 `MODIFY_EXEC_FAILED`。
+    ///
+    /// 为什么重要：`MODIFY_EXEC_FAILED` 在契约表里落到 `_ => ask_user`，
+    /// 于是 `EMPTY_REPLACEMENT`（find 与 replace 相同）这种"模型自己改一下就好"的错
+    /// 会被翻译成"去问用户"，长任务就此被打断。透传后 `next_action` 才归位到 retry。
+    #[tokio::test]
+    async fn inner_code_passes_through_instead_of_neutral_bucket() {
+        let f = tmp("same");
+        let e = ModifyTool.run(json!({
+            "file": f,
+            "change_spec": {"find": "let x = 1;", "replace": "let x = 1;"}
+        }))
+        .await
+        .unwrap_err();
+        assert!(
+            !e.contains("MODIFY_EXEC_FAILED"),
+            "精确内层码被拍平了（会误判成 ask_user）: {e}"
+        );
+        assert!(
+            e.contains("EMPTY_REPLACEMENT"),
+            "find 与 replace 相同应透出 EMPTY_REPLACEMENT: {e}"
+        );
+        assert_eq!(
+            crate::tools::contract::code_next_action("MODIFY_EXEC_FAILED"),
+            "ask_user",
+            "前提：中性桶在契约表里落到 ask_user —— 这正是拍平之害"
+        );
+        // registry 的真实判据是 `code_retryable_with_change`（可自行改参数后重试），
+        // 不是 `code_next_action`（后者对未列出的码一律 ask_user）。
+        assert!(
+            crate::tools::contract::code_retryable_with_change("EMPTY_REPLACEMENT"),
+            "透传的意义就是让它拿到自己的 next_action（retry），而不是被打断去问用户"
+        );
+    }
+
+    /// **端到端**：模型按 `write` 的写法传 `path`（而不是 `file`），modify 必须照改不误。
+    /// 这是 `[MISSING_PARAM] 缺少必填参数: file` 最常见的真实来源 —— 命名不一致，不是漏写。
+    #[tokio::test]
+    async fn modify_accepts_path_spelling_without_missing_param() {
+        let f = tmp("alias_path");
+        let r = ModifyTool
+            .run(json!({
+                "path": f,
+                "change_spec": {"find": "let x = 1;", "replace": "let x = 9;"}
+            }))
+            .await;
+        match r {
+            Ok(_) => {}
+            Err(e) => panic!("path 写法应被归一为 file（不该报缺参）: {e}"),
+        }
+        let after = std::fs::read_to_string(&f).unwrap();
+        assert!(after.contains("let x = 9;"), "文件应真的被改到: {after}");
+    }
+
+    /// 别名与 insert_after 用法**不得**被 schema 的新 anyOf 误伤（宽松度的回归钉）。
+    #[tokio::test]
+    async fn any_of_does_not_block_alias_or_insert_after() {
+        let f = tmp("alias");
+        let r = ModifyTool.run(json!({
+            "file": f,
+            "change_spec": {"find": "let x = 1;", "content": "let x = 9;"}
+        }))
+        .await;
+        if let Err(e) = r {
+            assert!(
+                !e.contains("MISSING_PARAM"),
+                "别名 content 不该被判成缺定位信息: {e}"
+            );
+        }
     }
 }

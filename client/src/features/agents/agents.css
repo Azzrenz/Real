@@ -1,0 +1,450 @@
+/* Agent 身份条与卡片编辑窗 —— 只用既有 token，不新增配色。 */
+
+.agent-bar {
+  position: relative;
+  padding: 0 10px var(--sp-3);
+  /* 侧栏是 flex 列，且既有元素用了 order 排位（.sidebar-new=1 / .sidebar-list=2）。
+     不写 order 的话默认 0，会跑到"新建任务"上面去 —— 跟 DOM 顺序无关。 */
+  order: 1;
+}
+
+/* 身份条是侧栏里的一行，不是表单控件：项目原则第 4 条写着"不用分隔线，
+   层级靠灰阶与留白"。所以这里没有边框，hover 也不画框，只让文字变得更实。 */
+.agent-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: var(--text-2);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+}
+.agent-chip:hover { background: var(--real-softer); color: var(--text); }
+.agent-chip:hover .agent-chip-name { color: var(--text); }
+
+.agent-avatar {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--panel-2);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--muted);
+}
+
+.agent-chip-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+.agent-chip-name {
+  /* 与 .session-title 同档：侧栏里凡是"标题"都用常规字重 */
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  letter-spacing: var(--ls-title);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-chip-hint {
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 弹出层：贴住身份条，宽度与侧栏一致（不做一个飘在中间的浮窗，那是另一套语言） */
+.agent-pop {
+  position: absolute;
+  left: var(--sp-3);
+  right: var(--sp-3);
+  top: calc(100% - 2px);
+  z-index: 40;
+  max-height: 56vh;
+  overflow: auto;
+  padding: var(--sp-1);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+}
+
+.agent-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 7px 8px;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.agent-opt:hover { background: var(--real-softer); }
+.agent-opt.active { background: var(--real-soft); }
+
+.agent-opt-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+.agent-opt-name {
+  font-size: var(--fs-sm);
+  letter-spacing: var(--ls-title);
+  color: var(--text);
+}
+.agent-opt-role {
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-stale {
+  color: var(--real);
+  font-size: var(--fs-micro);
+  margin-left: 4px;
+}
+
+.agent-pop-foot {
+  display: flex;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 4px 2px;
+  margin-top: var(--sp-1);
+  border-top: 1px solid var(--border);
+}
+.agent-pop-btn {
+  flex: 1;
+  padding: 6px 8px;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.agent-pop-btn:hover { color: var(--text); border-color: var(--border-strong); }
+
+/* ── 卡片编辑窗 ── */
+.agent-dialog {
+  width: min(620px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.agent-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-3) var(--sp-4);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+.agent-dialog-x {
+  background: none;
+  border: none;
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.agent-dialog-x:hover { color: var(--text); background: var(--real-softer); }
+
+.agent-dialog-body {
+  padding: var(--sp-3) var(--sp-4);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.agent-dialog-hint {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.agent-card-input,
+.agent-body-input {
+  width: 100%;
+  min-height: 220px;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  resize: vertical;
+}
+.agent-body-input { min-height: 96px; font-family: inherit; font-size: var(--fs-sm); }
+.agent-card-input:focus,
+.agent-body-input:focus { outline: none; border-color: var(--real-border); }
+
+.agent-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.agent-field input {
+  padding: 7px 9px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.agent-field input:focus { outline: none; border-color: var(--real-border); }
+
+.agent-dialog-error {
+  margin: 0 var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--real-soft);
+  border-left: 3px solid var(--real);
+  border-radius: 6px;
+  white-space: pre-wrap;
+}
+
+.agent-dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+/* 停用 / 删除靠左，取消 / 保存靠右：不可逆的动作不和主按钮挤在一起 */
+.agent-dialog-foot-spacer { flex: 1; }
+.agent-dialog-foot .btn {
+  background: var(--panel-2);
+  color: var(--text-2);
+}
+.agent-dialog-foot .btn.primary {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+.agent-dialog-foot .btn:disabled { opacity: 0.5; cursor: default; }
+
+/* ── 名册墙（工作台首屏的"选一个自己"）── */
+.aw { display: flex; flex-direction: column; gap: var(--sp-2); }
+
+.aw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--sp-2);
+}
+
+.aw-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: var(--sp-3);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-height: 118px;
+  transition: border-color var(--t-fast) ease, transform var(--t-fast) ease;
+}
+.aw-card:hover {
+  border-color: var(--real-border);
+  transform: translateY(-1px);
+}
+.aw-card.off { opacity: 0.5; }
+
+/* 头像用纯字符：不引入图片资源，也不会因为缺图变成灰块 */
+.aw-avatar {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--panel-2);
+  font-size: var(--fs-md);
+  line-height: 1;
+  margin-bottom: var(--sp-2);
+}
+
+.aw-name {
+  /* 与侧栏 .session-title 同一档：卡片名是"标题"，标题用常规字重 + 标题字距 */
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  letter-spacing: var(--ls-title);
+  line-height: var(--lh-dense);
+  color: var(--text);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-card:hover .aw-name { color: var(--real); }
+.aw-stale { color: var(--real); margin-left: 3px; }
+
+.aw-role {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: var(--lh-dense);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  /* 两行的固定高度：卡片并排时，下面的数字行必须落在同一条基线上 */
+  min-height: calc(2em * var(--lh-dense));
+}
+
+.aw-meta {
+  margin-top: auto;
+  padding-top: var(--sp-2);
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  /* 数字要能纵向对齐：等宽位数的效果靠 tabular-nums，不靠换字体 */
+  font-variant-numeric: tabular-nums;
+}
+/* 手上有活的人才亮：这是整面墙上唯一会变的颜色 */
+.aw-busy { color: var(--real); }
+.aw-cost { color: var(--text-2); font-variant-numeric: tabular-nums; }
+
+.aw-default { border-style: dashed; }
+
+.aw-new {
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  border-style: dashed;
+  color: var(--text-2);
+}
+.aw-new:hover { color: var(--text); }
+.aw-plus { font-size: var(--fs-lg); line-height: 1; }
+.aw-new .aw-name,
+.aw-new .aw-role { text-align: center; }
+.aw-new .aw-role { min-height: 0; }
+
+/* 卡片上的「＋」：只在有打开的任务时出现，只在这个人还不是成员时才有意义。
+   放在右上角、悬停才显形 —— 它是次要动作，不该跟"点卡开任务"抢主视觉。 */
+.aw-card { position: relative; }
+.aw-invite {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  opacity: 0;
+  transition: opacity var(--t-fast) ease, background var(--t-fast) ease;
+}
+.aw-card:hover .aw-invite { opacity: 1; }
+.aw-invite:hover { background: var(--real-soft); color: var(--real); }
+
+/* ── 修订史（P4）：版本列表 + 与当前卡的行级对照 ── */
+.agent-hist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow: auto;
+}
+.agent-hist-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: none;
+  border: 1px solid transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  text-align: left;
+}
+.agent-hist-row:hover { background: var(--real-softer); color: var(--text); }
+.agent-hist-row.is-active { border-color: var(--real-border); color: var(--text); }
+.agent-hist-time { font-variant-numeric: tabular-nums; }
+.agent-hist-size {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+}
+
+.agent-diff {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.agent-diff-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 6px 10px;
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  border-bottom: 1px solid var(--border);
+}
+.agent-diff-legend { display: flex; gap: var(--sp-3); }
+.agent-diff-add-k { color: var(--ok); }
+.agent-diff-del-k { color: var(--hl-keyword); }
+
+.agent-diff-body {
+  margin: 0;
+  padding: var(--sp-2) 0;
+  max-height: 260px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.6;
+  background: var(--code-bg);
+}
+.agent-diff-line {
+  padding: 0 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--code-fg);
+}
+.agent-diff-line.is-add { background: rgba(63, 185, 80, 0.14); color: var(--file-fg); }
+.agent-diff-line.is-del { background: rgba(248, 81, 73, 0.12); color: var(--hl-keyword); }

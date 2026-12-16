@@ -51,18 +51,21 @@ const TAB_TITLE: Record<Tab, string> = {
   about: '关于 Real',
 };
 
-import { FALLBACK_MODELS } from '../store/settingsStore';
 import { prettyModel } from '../../../shared/lib/format';
+import { FALLBACK_MODELS } from '../store/settingsStore';
 
 export function SettingsPanel({ onClose }: Props) {
   const {
-    theme, apiKey, baseUrl, model, defaultSystemPrompt,
-    thinkingMode, thinkingEffort, models, modelLabels, providers,
+    theme, apiKey, baseUrl, defaultSystemPrompt,
+    thinkingMode, thinkingEffort, models, model, modelLabels, providers,
     backend, saving, savedMsg, testing, testResult,
     setTheme, patch, saveToBackend, clearApiKey, testConnection,
     autoApproveDanger, toggleAutoApproveDanger,
+    computerUse, setComputerUse, computerUseMode, setComputerUseMode,
   } = useSettings();
   const t = useT();
+  // 设置面板改的是**默认值**：新任务从这里起步，不覆盖已有任务自己的选择。
+  // 聊天框左下角那个芯片才是"只改当前任务"，两者各管一段（C 方案）。
   const lang = useLang((s) => s.lang);
   const setLang = useLang((s) => s.setLang);
   const [tab, setTab] = useState<Tab>('model');
@@ -75,8 +78,6 @@ export function SettingsPanel({ onClose }: Props) {
     ? listTrustRules(currentSessionId)
     : { sessionRules: [], globalRules: listTrustRules('').globalRules };
   const refreshRules = () => setTrustTick((t) => t + 1);
-  const modelOptions = models.length ? models : FALLBACK_MODELS;
-  const modelInList = modelOptions.includes(model);
 
   useEffect(() => {
     const panel = panelRef.current;
@@ -188,33 +189,74 @@ export function SettingsPanel({ onClose }: Props) {
                 <section className="settings-sec">
                   <div className="sec-title">{t('模型')}</div>
                   <label className="field">
-                    <span className="field-label">{t('模型名')}</span>
-                    {modelInList ? (
-                      <select
-                        className="input mono"
-                        value={model}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (v === '__custom__') return;
-                          // Endpoint from the provider archive - no vendor names hardcoded.
-                          const u = providers.find((p) => p.models.some((m) => m.id === v))?.base_url;
-                          patch({ model: v, ...(u ? { baseUrl: u } : {}) });
-                        }}
-                      >
-                        {modelOptions.map((m) => <option key={m} value={m}>{prettyModel(m, modelLabels)}</option>)}
-                        <option value="__custom__">{t('自定义…')}</option>
-                      </select>
-                    ) : (
-                      <>
+                    <span className="field-label">
+                      {t('模型名')}
+                      <span className="field-note"> · {t('新任务默认')}</span>
+                    </span>
+                    {(() => {
+                      const options = models.length ? models : FALLBACK_MODELS;
+                      return options.includes(model) ? (
+                        <select
+                          className="input mono"
+                          value={model}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (v === '__custom__') return;
+                            const u = providers.find((p) => p.models.some((m) => m.id === v))?.base_url;
+                            patch({ model: v, ...(u ? { baseUrl: u } : {}) });
+                          }}
+                        >
+                          {options.map((m) => <option key={m} value={m}>{prettyModel(m, modelLabels)}</option>)}
+                          <option value="__custom__">{t('自定义…')}</option>
+                        </select>
+                      ) : (
                         <input className="input mono" value={model} onChange={(e) => patch({ model: e.target.value })} />
-                        <p className="field-note">
-                          {t('当前模型不在列表（历史自定义）；输入已注册模型名即可回到下拉选择')}
-                        </p>
-                      </>
-                    )}
+                      );
+                    })()}
                   </label>
                   <p className="field-note">
-                    {t('输入框左下角的模型芯片可一键互切 DeepSeek / GLM（后端按档案联动换端点与 Key）。')}
+                    {t('这里管的是「新任务默认」用哪个模型（和下面凭据区按厂商填 Key）；当前任务用哪个，在聊天输入框左下角的模型芯片里切换，点开可给每个模型单独设思考强度。')}
+                  </p>
+                </section>
+
+                <section className="settings-sec">
+                  <div className="sec-title">{t('电脑操作')}</div>
+                  <div className="cog-cua-row">
+                    <span className="cog-label">{t('电脑操作（CUA）')}</span>
+                    <div className="seg">
+                      {([true, false] as const).map((on) => (
+                        <button
+                          key={String(on)}
+                          type="button"
+                          className={`seg-btn${computerUse === on ? ' active' : ''}`}
+                          onClick={() => {
+                            if (computerUse !== on) void setComputerUse(on).catch(() => undefined);
+                          }}
+                        >
+                          {on ? t('开启') : t('关闭')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="cog-cua-row">
+                    <span className="cog-label">{t('操作模式')}</span>
+                    <div className="seg">
+                      {(['background', 'drive'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`seg-btn${computerUseMode === m ? ' active' : ''}`}
+                          onClick={() => {
+                            if (computerUseMode !== m) void setComputerUseMode(m).catch(() => undefined);
+                          }}
+                        >
+                          {m === 'background' ? t('后台语义（默认）') : t('接管鼠标键盘')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="field-note">
+                    {t('后台语义：按窗口元素操作（不截屏、不挪鼠标、不抢焦点），适合前台由你操作、Real 在后台干活。接管模式才会放开截屏坐标点击与模拟键鼠。')}
                   </p>
                 </section>
 
@@ -473,7 +515,7 @@ export function SettingsPanel({ onClose }: Props) {
                   <div className="about-rows">
                     <div className="about-row"><span className="about-k">{t('后端地址')}</span><span className="about-v mono">{backend ? `${backend.server.host}:${backend.server.port}` : t('未连接')}</span></div>
                     <div className="about-row"><span className="about-k">{t('运行模式')}</span><span className="about-v">{backend ? (backend.llm_mode === 'real' ? t('real（真实调用）') : t('mock（演示）')) : '—'}</span></div>
-                    <div className="about-row"><span className="about-k">{t('当前模型')}</span><span className="about-v mono">{backend ? prettyModel(backend.model, modelLabels) : '—'}</span></div>
+                    <div className="about-row"><span className="about-k">{t('默认模型')}</span><span className="about-v mono">{backend ? prettyModel(model, modelLabels) : '—'}</span></div>
                     <div className="about-row"><span className="about-k">{t('可选模型')}</span><span className="about-v">{t('{n} 个', { n: backend?.models?.length ?? 0 })}</span></div>
                     <div className="about-row"><span className="about-k">{t('当前生效 Key')}</span><span className="about-v">{backend?.has_api_key ? t('已配置（{masked}）', { masked: backend.api_key_masked ?? '' }) : t('未配置')}</span></div>
                     <div className="about-row"><span className="about-k">{t('GLM Key')}</span><span className="about-v">{backend?.has_glm_key ? t('已配置') : t('未配置')}</span></div>

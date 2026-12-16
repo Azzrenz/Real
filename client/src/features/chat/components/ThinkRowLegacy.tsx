@@ -122,13 +122,77 @@ export const ThinkRowView = memo(function ThinkRowView({ row }: { row: ThinkRow;
   const autoScroll = useRef(true);
   const hasBody = (row.body ?? '').length > 0;
   const prevActiveRef = useRef(active);
+  // 折叠机制：结构收成单行摘要（「推理已完成」那一行始终保留），展开体高度逐帧收到 0 再卸载。
+  // 不做补白/占位：内容变矮由布局逐帧消化，滚动层（跟随状态机）只在贴底时平滑跟随。
+  const foldRef = useRef<HTMLDivElement>(null);
+  const foldRafRef = useRef(0);
+  const closingRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const cancelFoldAnim = () => {
+    if (foldRafRef.current) {
+      cancelAnimationFrame(foldRafRef.current);
+      foldRafRef.current = 0;
+    }
+    closingRef.current = false;
+  };
+  const foldOpenNow = () => {
+    cancelFoldAnim();
+    const el = foldRef.current;
+    if (el) {
+      el.style.height = '';
+      el.style.overflow = '';
+    }
+    setOpen(true);
+  };
+  const foldAnimatedClose = () => {
+    const el = foldRef.current;
+    if (!el || foldRafRef.current) {
+      if (!el) setOpen(false);
+      return;
+    }
+    const reduce =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const h0 = el.offsetHeight;
+    if (reduce || h0 < 2) {
+      setOpen(false);
+      return;
+    }
+    closingRef.current = true;
+    el.style.overflow = 'hidden';
+    el.style.height = `${h0}px`;
+    // 帧数按高度定（≈15px/帧）：smoothstep 峰值速度 ≈ 22px/帧 —— 贴在底部时浏览器逐帧
+    // 夹紧 scrollTop 的步长就恒定在这个量级，观感是匀速收拢而不是一步掉一截。
+    const frames = Math.min(36, Math.max(10, Math.round(h0 / 15)));
+    const DUR = frames * 16.7;
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - t0) / DUR);
+      const eased = t * t * (3 - 2 * t);
+      const h = h0 * (1 - eased);
+      el.style.height = h > 0.5 ? `${h}px` : '0px';
+      if (t < 1) {
+        foldRafRef.current = requestAnimationFrame(step);
+      } else {
+        foldRafRef.current = 0;
+        closingRef.current = false;
+        // 保持 height:0（不先清内联样式，否则卸载前的短暂重排会把展开体又撑回来，
+        // 造成一次可见的抽动）；React 提交时整个结点直接移除。
+        setOpen(false);
+      }
+    };
+    foldRafRef.current = requestAnimationFrame(step);
+  };
+  useEffect(() => () => cancelAnimationFrame(foldRafRef.current), []);
   useEffect(() => {
     const wasActive = prevActiveRef.current;
     prevActiveRef.current = active;
     if (active) {
-      if (hasBody) setOpen(true);
+      if (hasBody) foldOpenNow();
     } else if (wasActive) {
-      setOpen(false);
+      if (openRef.current) foldAnimatedClose();
+      else setOpen(false);
     }
   }, [active, hasBody]);
   useEffect(() => {
@@ -152,9 +216,17 @@ export const ThinkRowView = memo(function ThinkRowView({ row }: { row: ThinkRow;
   })();
   const [showAll, setShowAll] = useState(false);
   const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && row.lazy && !row.loading && !row.body) {
+    if (closingRef.current) {
+      // 收起动画途中再点 = 重新展开
+      foldOpenNow();
+      return;
+    }
+    if (open) {
+      foldAnimatedClose();
+      return;
+    }
+    foldOpenNow();
+    if (row.lazy && !row.loading && !row.body) {
       const sid = useSessionStore.getState().currentId;
       if (sid) void useChatStore.getState().loadThinking(sid, row.id);
     }
@@ -184,6 +256,7 @@ export const ThinkRowView = memo(function ThinkRowView({ row }: { row: ThinkRow;
           <Icon name="chevron" size={14} className={`flow-row-caret${open ? ' open' : ''}`} />
         </button>
       {open && (
+        <div className="think-fold" ref={foldRef}>
         <DetailWindow kind="think">
           <div className="think-window" ref={bodyRef} onScroll={handleBodyScroll}>
             {bodyText ? (
@@ -222,6 +295,7 @@ export const ThinkRowView = memo(function ThinkRowView({ row }: { row: ThinkRow;
             )}
           </div>
         </DetailWindow>
+        </div>
       )}
       </div>
     </>

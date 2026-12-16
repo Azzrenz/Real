@@ -31,7 +31,8 @@ export function clearDraft(sid: string): void {
   localStorage.setItem(DRAFT_KEY, JSON.stringify(all));
 }
 
-function write(sid: string, text: string, atts: Attachment[]): void {
+/** 立即落草稿：发送失败后把输入框和附件还给用户时用它，等不到 400ms 的防抖。 */
+export function writeDraft(sid: string, text: string, atts: Attachment[]): void {
   try {
     const all = readAll();
     if (text.trim() || atts.length > 0) {
@@ -59,12 +60,12 @@ export function useDraftSaver(sessionId: string, input: string, attachments: Att
   latest.current = { text: input, atts: attachments };
 
   useEffect(() => {
-    const timer = setTimeout(() => write(sessionId, input, attachments), DRAFT_DEBOUNCE_MS);
+    const timer = setTimeout(() => writeDraft(sessionId, input, attachments), DRAFT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [input, attachments, sessionId]);
 
   useEffect(
-    () => () => write(sessionId, latest.current.text, latest.current.atts),
+    () => () => writeDraft(sessionId, latest.current.text, latest.current.atts),
     [sessionId],
   );
 }

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Icon } from '../../shared/ui/icons';
 import { useT } from '../../shared/i18n';
+import { useFileMenu, type FileMenuOptions } from '../../shared/ui/FileContextMenu';
 import './file-tree.css';
 
 interface FileEntry {
@@ -20,6 +22,7 @@ export function FileTree({
 }) {
   const t = useT();
   const [drives, setDrives] = useState<FileEntry[] | null>(null);
+  const { fileMenu, openFileMenu } = useFileMenu();
 
   useEffect(() => {
     let alive = true;
@@ -44,16 +47,20 @@ export function FileTree({
   // cwd (src-tauri when run via cargo) -- neither meaningful nor distinct from
   // this tree. Its path is already shown in the summary line above.
   return (
-    <ul className="ft-list">
-      <TreeNode
-        entry={{ name: t('此电脑'), path: '', is_dir: true, ext: '' }}
-        preset={drives}
-        defaultOpen
-        level={0}
-        activePath={activePath}
-        onOpen={onOpen}
-      />
-    </ul>
+    <>
+      <ul className="ft-list">
+        <TreeNode
+          entry={{ name: t('此电脑'), path: '', is_dir: true, ext: '' }}
+          preset={drives}
+          defaultOpen
+          level={0}
+          activePath={activePath}
+          onOpen={onOpen}
+          onFileMenu={openFileMenu}
+        />
+      </ul>
+      {fileMenu}
+    </>
   );
 }
 
@@ -62,6 +69,7 @@ function TreeNode({
   level,
   activePath,
   onOpen,
+  onFileMenu,
   preset,
   defaultOpen,
 }: {
@@ -69,6 +77,7 @@ function TreeNode({
   level: number;
   activePath: string | null;
   onOpen: (path: string) => void;
+  onFileMenu: (e: ReactMouseEvent, path: string, opts?: FileMenuOptions) => void;
 
   preset?: FileEntry[];
   defaultOpen?: boolean;
@@ -114,6 +123,10 @@ function TreeNode({
         }`}
         style={{ paddingLeft: 6 + level * 13 }}
         onClick={click}
+        onContextMenu={(e) => {
+          if (!entry.path) return;
+          onFileMenu(e, entry.path, { dir: entry.is_dir });
+        }}
         title={entry.path || entry.name}
         aria-expanded={entry.is_dir ? open : undefined}
       >
@@ -141,6 +154,7 @@ function TreeNode({
                 level={level + 1}
                 activePath={activePath}
                 onOpen={onOpen}
+                onFileMenu={onFileMenu}
               />
             ))
           )}

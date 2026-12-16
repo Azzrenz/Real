@@ -1,7 +1,6 @@
 import type { SseEvent } from '../../../services/contracts';
 import type { ChatStoreState, Round, SessionChat } from '../types';
 import { EMPTY_SESSION, emptyRound } from '../lib/nodeFactory';
-import { useSettings } from '../../settings/store/settingsStore';
 import { applyChatEvent } from './handlers/chat';
 import { applyCostEvent } from './handlers/cost';
 import type { ApplyCtx } from './handlers/cost';
@@ -125,7 +124,9 @@ export function createApplyEvent(
             ...(cur.live.nodes.length === 0 && !cur.live.answer
               ? {
                   startedAt: event.ts,
-                  totals: { ...cur.live.totals, model: cur.live.totals.model ?? useSettings.getState().model },
+                  // 这里**不**拿当前模型顶上去：轮次模型只认 complete 事件带来的真实值。
+                  // 以前写的是 settings.model（全局默认），一旦在别的任务里切过模型，
+                  // 这一轮就会被贴上一个它从未用过的名字。
                 }
               : {}),
           };
@@ -184,6 +185,26 @@ export function createApplyEvent(
       case 'llm.usage':
       case 'complete':
         return applyCostEvent(ctx);
+      case 'room.turn': {
+        // 房间里"谁在说"必须在回答之前落定：跑完再贴标签，流式文字已经在屏幕上了，会跳一下。
+        // 后端因此在每次发言**之前**发这条事件，这里只负责把它挂到当前这一轮上。
+        const ensured = ensureLive();
+        if (!ensured) return;
+        const { live } = ensured;
+        const p = (event.payload ?? {}) as { agent_id?: unknown; name?: unknown };
+        const id = typeof p.agent_id === 'string' ? p.agent_id : '';
+        const name = typeof p.name === 'string' ? p.name : '';
+        set({
+          sessions: {
+            ...get().sessions,
+            [sessionId]: {
+              ...get().sessions[sessionId]!,
+              live: { ...live, speaker: { id, name } },
+            },
+          },
+        });
+        return;
+      }
       case 'llm.retry': {
         // 上游繁忙·自动重试（2026-09-23）：**不是失败**——后端正在退避重试，马上继续。
         // 所以它只往 `live.notice` 挂一句话，不终结轮次（不置 status、不 finalizeNodes、

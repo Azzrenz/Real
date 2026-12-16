@@ -96,22 +96,35 @@ pub(crate) mod th {
     /// 2026-11-05：原 2,000。实测 `ls -1 dir`、`wc -c && grep | head -20` 这类十几行的
     /// 常规探测输出就有 1.2–1.8KB，卡在 2,000 上会被溢出，模型只看到头尾预览、
     /// 分辨不出结论，只能重跑同一条命令。锚点与下限一起提到 4,000。
-    pub(crate) const SPILL_THRESHOLD_CHARS: usize = 4_000;
+    ///
+    /// ⚠️ 2026-12-12：4,000 又提到 **20,000**。依据是落盘样本本身 —— 当天重新构建后
+    /// `run` 共溢出 8 次，体量 4.2K–8.5K（平均 6.4K），**全部是"刚过线"的常规探测输出**，
+    /// 没有一次接近会撑爆窗口的量级。而每次溢出的真实代价不是磁盘，是**一次回取往返**：
+    /// 模型只拿到 head+tail 预览，判断不出结论在哪，必然再 `read` 一遍那个 spill 文件，
+    /// 于是省下 ~6.4K 字符（≈1.6K token，且是前缀、能命中缓存）却换来一整个 LLM 轮次 ——
+    /// 这笔账在任何价位上都是亏的。
+    ///
+    /// 职责层面的依据：`intask_total_bytes()`（L1 回合内）本就专管"多条累积变大"，
+    /// 入库层在 4,000 就砍是在抢 L1 的活，与 [`MECHANISMS`] 断言过的
+    /// 「一件事只有一个部门」相悖。**L0 只该管单条撑爆，不该管日常节制。**
+    /// 抬到 20,000 后，spill 退回熔断位（真正的保险丝是 `SPILL_MAX_FILE_BYTES` 的 8MB）。
+    pub(crate) const SPILL_THRESHOLD_CHARS: usize = 20_000;
 
     /// 动态溢出阈值的**下限**（字符）。
     // 2026-11-05：原 1_000。实测 `ls -1 dir` / `wc -c && grep | head -20` 这类十几行的
     // 常规探测输出就有 1.2–1.8KB，被溢出后只回头尾预览，模型分辨不出结论，
-    // 只能重跑同一条命令——越到会话后段越读不到东西。下限提到 4_000。
-    pub(crate) const MIN_DYNAMIC_SPILL_CHARS: usize = 4_000;
+    // 只能重跑同一条命令——越到会话后段越读不到东西。下限提到 4,000。
+    // 2026-12-12：随锚点一起提到 20,000（区间仍退化为单值，见下方 `spill_threshold_for`）。
+    pub(crate) const MIN_DYNAMIC_SPILL_CHARS: usize = 20_000;
 
     /// 动态溢出阈值的**上限**（字符）。
-    pub(crate) const MAX_DYNAMIC_SPILL_CHARS: usize = 4_000;
+    pub(crate) const MAX_DYNAMIC_SPILL_CHARS: usize = 20_000;
 
     /// **动态 spill 阈值** —— 按「当前历史体量 vs 稳态水位」缩放，取代一刀切常量。
     ///
-    /// ⚠️ 2026-11-05 起**区间退化**：锚点 / 下限 / 上限三值相等（都是 4,000），
-    /// 也就是实测后决定「不再随历史收紧」——收紧会把常规探测输出也判成过宽，
-    /// 越到会话后段模型越读不到结论，只能重跑同一条命令。
+    /// ⚠️ 2026-11-05 起**区间退化**：锚点 / 下限 / 上限三值相等，也就是实测后决定
+    /// 「不再随历史收紧」——收紧会把常规探测输出也判成过宽，越到会话后段模型越读不到结论，
+    /// 只能重跑同一条命令。2026-12-12 三值一起抬到 20,000，退化状态不变。
     /// 结构保留（clamp 与反比都在）：将来要重启动态区间，改常量即可，逻辑不用重写。
     pub(crate) fn spill_threshold_for(input_tokens: u64) -> usize {
         // 空历史 ⇒ 最宽松（无压力，不必省）
@@ -137,17 +150,23 @@ pub(crate) mod th {
     /// ⚠️ 运行期取值走 `mcp::spill::cur_read_spill_threshold_chars()`（设置面板「调优档位」
     /// 可热更）；这个常量只作**默认值锚点与测试断言**用，故标 `allow(dead_code)`。
     ///
-    /// 定值依据（2026-09-25）：判据量的是**整个信封**（含 `tool_call_id` / `content[].text` 的
-    /// JSON 包装与转义），不是纯正文 —— 转义后正文膨胀约一倍，故 8,000 实际只放行正文 ~4K 字符。
-    /// 取近两日 13 条 read 落盘样本（剔除测试会话），其中 12 条属本档，尺寸落在 8,471–31,765、
-    /// 中位 ≈15.5K ⇒ 定 16,000 恰好卡住样本中位（详见 `config::settings::DEF_*` 处注释）。
+    /// ⚠️ 口径纠正（2026-12-12）：此处旧注释写「定 16,000 恰好卡住样本中位」，
+    /// 而 `DEF_READ_SPILL_THRESHOLD_CHARS` 的实际出厂值一直是 **8,000**（极简档）——
+    /// 注释比代码高了一倍，按注释调参会调错。现按代码对齐并随通用档一起上移。
+    ///
+    /// 定值依据（2026-12-12）：判据量的是**整个信封**（含 `tool_call_id` / `content[].text`
+    /// 的 JSON 包装与转义），不是纯正文 —— 转义后正文膨胀约一倍，故 32,000 实际只放行
+    /// 正文 ~16K 字符（≈400 行）。链条仍是 `通用(20,000) < read 全文(32,000) < lines(64,000)`：
+    /// read 全文是模型"没指定行段就要整个文件"的场景，对后续修改有素材价值，回读代价大，
+    /// 门槛应高于通用线；而 lines 的体量由模型参数决定，入库层不该抢在 L1/L2 之前拿走。
     #[allow(dead_code)]
     pub(crate) const READ_SPILL_THRESHOLD_CHARS: usize =
         crate::config::settings::DEF_READ_SPILL_THRESHOLD_CHARS;
-    /// read 精读（mode = lines）落盘线 —— **出厂默认 40,000**（≈1000 行，信封口径）。
+    /// read 精读（mode = lines）落盘线 —— **出厂默认 64,000**（≈1600 行，信封口径）。
     ///
-    /// 复核结论：同一批采样只 1 条落在本档（93,049 字节），40,000–93,000 之间无落盘样本
-    /// ⇒ 无「冤案」证据，故不动。运行期走 `cur_read_lines_spill_threshold_chars()`。
+    /// 2026-12-12：原 40,000。模型点名行段是最不该在入库层落盘的一档（它要什么就该给什么），
+    /// 随通用档/全文档一起上移，保持链序与"只做熔断"的同一条原则。
+    /// 运行期走 `cur_read_lines_spill_threshold_chars()`。
     #[allow(dead_code)]
     pub(crate) const READ_LINES_SPILL_THRESHOLD_CHARS: usize =
         crate::config::settings::DEF_READ_LINES_SPILL_THRESHOLD_CHARS;
@@ -492,8 +511,8 @@ pub(crate) const MECHANISMS: &[Mechanism] = &[
         stage: Stage::JustDone,
         judge: "单条回执超阈值 ⇒ 全文落盘 + 上下文只留「结构感知预览 + 回取指针」\
                 （`mcp::spill::maybe_spill`，在**工具返回那一刻**执行）。阈值按工具分档：\
-                通用 th::SPILL_THRESHOLD_CHARS(4,000) / read 全文 th::READ_SPILL_THRESHOLD_CHARS(16,000) / \
-                read lines th::READ_LINES_SPILL_THRESHOLD_CHARS(40,000)；\
+                通用 th::SPILL_THRESHOLD_CHARS(20,000) / read 全文 th::READ_SPILL_THRESHOLD_CHARS(32,000) / \
+                read lines th::READ_LINES_SPILL_THRESHOLD_CHARS(64,000)；\
                 `modify` 永不落盘（结果本来就小）；`read` 读自己落盘的 spill 文件时豁免\
                 （防「落盘 → 回读 → 再落盘」的循环）。\
                 （2026-09-15 由 `agent::history::slim_tool_output` 合并而来 —— 原先两层治理同一份数据，\

@@ -1,58 +1,54 @@
 import { useMemo } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { useT } from '../../../shared/i18n';
-import { collectChangedFiles, type ChangedFile } from '../../../app/dock/changedFiles';
+import { collectDeliverables, type ChangedFile } from '../../../app/dock/changedFiles';
 import { useDockPanel } from '../../../app/dock/dockPanelStore';
-import { openInDock } from '../../../shared/lib/openInDock';
-import { FileIcon, extOfPath, fileKindGroup } from '../../../shared/ui/FileIcon';
+import { openInResults } from '../../../shared/lib/openResults';
+import { isImagePath } from '../../../shared/lib/media';
+import { FileIcon } from '../../../shared/ui/FileIcon';
+import { useFileMenu } from '../../../shared/ui/FileContextMenu';
 
 /**
- * 回复末尾的产物块：**这一轮真正落到盘上的东西**。
+ * 回复末尾的产物块：**这一轮真正交付给用户的东西**。
  *
  * 为什么放在消息里而不是只靠侧栏：产物是这条回答的一部分——"我改了什么"与
  * "这些文件在哪"分开两个地方看，等于让用户自己对时间线。侧栏留给"整个任务的清单"。
  *
  * 归属怎么定：直接用**本轮的 nodes** 跑 `collectChangedFiles`。
  * 不按时间窗猜——时间窗会被"跨轮重复写同一个文件"搞错，而 nodes 本来就是逐轮的。
- * （`useDockSync` 是给分离窗口听 Tauri 事件的，主窗口拿不到，别用在这里。）
+ * 结果区就在同一个 React 树里，直接读同一份 chatStore，不再需要跨窗同步。
+ *
+ * 图片不在这里出 chip：它们属于各自所在的那一步（工具行缩略图 / 展开详情画廊，
+ * 点开是同一个大图查看器），过程收起就跟着折进去。这条只留"非图片产物"的文件入口。
  */
 
-const IMG_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
-/** 一行 4 个、两行到头；再多的折进"查看全部"。 */
-const SHOWN = 8;
+/** 一行放得下的入口数；再多的折进「还有 N 个」，点开去产物面板看全。 */
+const SHOWN = 4;
 
-const KIND_LABEL: Record<string, string> = {
-  code: '源码',
-  image: '图片',
-  sheet: '表格',
-  data: '数据',
-  doc: '文档',
-  web: '网页',
-};
-
-function isImage(p: string): boolean {
-  return IMG_EXT.has(extOfPath(p));
+/** 标头用「一组产物」的四格图标，不用单文件图标——两者语义不同。 */
+function StackMark() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden>
+      <rect x="2" y="2" width="5" height="5" rx="1" />
+      <rect x="9" y="2" width="5" height="5" rx="1" />
+      <rect x="2" y="9" width="5" height="5" rx="1" />
+      <rect x="9" y="9" width="5" height="5" rx="1" />
+    </svg>
+  );
 }
 
-/** 浏览器预览里没有 asset 协议，取不到就退回类型图标。 */
-function assetOf(path: string): string | null {
-  try {
-    return convertFileSrc(path);
-  } catch {
-    return null;
-  }
-}
-
-export function InlineArtifacts({ nodes }: { nodes: readonly unknown[] }) {
+export function InlineArtifacts({ nodes, roundId }: { nodes: readonly unknown[]; roundId?: string }) {
   const t = useT();
   const openArtifacts = useDockPanel((s) => s.openArtifacts);
+  const { fileMenu, openFileMenu } = useFileMenu();
 
   const files = useMemo(
     () =>
       // 产物面板回答的是"这轮产出了什么能看的东西"，不是"改了哪些文件"。
-      // 源码改动去文件树 / 侧栏看；这里留图片、文档、表格、数据、网页这几类。
-      collectChangedFiles(nodes as Parameters<typeof collectChangedFiles>[0]).filter(
-        (f) => fileKindGroup(f.path) !== 'code',
+      // 源码改动去文件树 / 侧栏看；系统记账（MEMORY.md / worklog / 附件 / 中间脚本）
+      // 一律不算产物，否则一张记账卡片会把真正的图挤下去。
+      // 图片和网页已各有内联预览（图 / 网页卡），这里只留其余文件入口，免得同一件东西出现两次。
+      collectDeliverables(nodes as Parameters<typeof collectDeliverables>[0]).filter(
+        (f) => !isImagePath(f.path) && !/\.html?$/i.test(f.path),
       ),
     [nodes],
   );
@@ -64,46 +60,42 @@ export function InlineArtifacts({ nodes }: { nodes: readonly unknown[] }) {
 
   return (
     <div className="inline-art" data-testid="inline-artifacts">
-      <div className="ia-grid">
-        {shown.map((f: ChangedFile) => {
-          const url = isImage(f.path) ? assetOf(f.path) : null;
-          const ext = extOfPath(f.path);
-          // 点击与正文里的路径走同一条通道：侧栏是独立窗口，只改 store 不会在那儿显示。
-          return (
+      <div className="ia-bar">
+        <div className="ia-head">
+          <span className="ia-mark">
+            <StackMark />
+          </span>
+          <span className="ia-title">{t('本轮产物')}</span>
+          <span className="ia-count">{files.length}</span>
+          <button type="button" className="ia-open" onClick={() => openArtifacts(roundId)}>
+            {t('在右侧预览')}
+            <span aria-hidden>→</span>
+          </button>
+        </div>
+        <div className="ia-rule" />
+        <div className="ia-chips">
+          {shown.map((f: ChangedFile) => (
+            // 点击与正文里的路径走同一条通道：统一送到主界面的结果区。
             <button
               type="button"
               key={f.path}
-              className="ia-card"
+              className="ia-chip"
               title={f.path}
-              onClick={() => void openInDock(f.path)}
+              onClick={() => void openInResults(f.path)}
+              onContextMenu={(e) => openFileMenu(e, f.path)}
             >
-              {url ? (
-                <img className="ia-media ia-media--shot" src={url} alt={f.name} loading="lazy" />
-              ) : (
-                <span className="ia-media ia-media--icon">
-                  <FileIcon path={f.path} size={40} />
-                </span>
-              )}
-              <span className="ia-body">
-                <span className="ia-name">{f.name}</span>
-                <span className="ia-meta">
-                  {t(KIND_LABEL[fileKindGroup(f.path)])}
-                  {ext ? ` · ${ext.toUpperCase()}` : ''}
-                </span>
-              </span>
+              <FileIcon path={f.path} size={12} boxed={false} className="ia-chip-icon" />
+              <span className="ia-chip-name">{f.name}</span>
             </button>
-          );
-        })}
+          ))}
+          {hidden > 0 && (
+            <button type="button" className="ia-chip ia-chip--more" onClick={() => openArtifacts(roundId)}>
+              {t('还有 {n} 个', { n: hidden })}
+            </button>
+          )}
+        </div>
       </div>
-
-      <button type="button" className="ia-more" onClick={openArtifacts}>
-        {hidden > 0
-          ? t('查看全部 {n} 个产物（还有 {m} 个）', { n: files.length, m: hidden })
-          : t('查看全部 {n} 个产物', { n: files.length })}
-        <span className="ia-more-arrow" aria-hidden>
-          →
-        </span>
-      </button>
+      {fileMenu}
     </div>
   );
 }

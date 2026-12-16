@@ -69,6 +69,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ensure_附件暂存目录不得覆盖已绑定工作区() {
+        // 历史事故复现：用户只发了一个附件，附件上下文里的 `…\tasks\<id>\attachments\20261108-UI规划-v1.md`
+        // 被当成锚点（旧代码还会在中文名处截断成幽灵目录），会话工作区被改写 → MCP 的 --root 错位。
+        // 期望：附件暂存目录一律不认，工作区保持上一轮的正确工程根。
+        let pool = test_pool().await;
+        let s = crate::db::repos::create_session(&pool, "t", "t").await.unwrap();
+        const WS: &str = env!("CARGO_MANIFEST_DIR");
+        let first = ensure_session_workspace(&pool, &s.id, &format!("看一下 {WS} 的改动")).await;
+        assert_eq!(ws_of(first), WS);
+
+        let base = std::env::temp_dir().join(format!("attach_ws_{}", std::process::id()));
+        let att = base
+            .join("tasks")
+            .join("20261108T153423+0800")
+            .join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        let file = att.join("20261108-UI规划-v1.md");
+        std::fs::write(&file, "x").unwrap();
+
+        let ctx = format!("【全文】路径 {}", file.display());
+        let ws = ensure_session_workspace(&pool, &s.id, &ctx).await;
+        assert_eq!(ws_of(ws), WS, "附件暂存目录不得覆盖已绑定的工程根");
+        let stored = crate::db::repos::get_session_workspace(&pool, &s.id)
+            .await
+            .unwrap();
+        assert_eq!(ws_of(stored), WS, "库里也不许留脏工作区");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
     async fn ensure_注册表命中_强锚点() {
         let pool = test_pool().await;
         let s = crate::db::repos::create_session(&pool, "t", "t").await.unwrap();

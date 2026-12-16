@@ -7,6 +7,7 @@ import { salvageTruncatedJson, unwrapRawJson } from '../lib/jsonSalvage';
 import { parseWebSearchSummary } from '../lib/webSearch';
 import { openExternal } from '../../../shared/lib/openExternal';
 import { useT } from '../../../shared/i18n';
+import { useLightbox, type LightboxItem } from '../../../shared/store/lightboxStore';
 
 function DiffBody({ text }: { text: string }) {
   const t = useT();
@@ -327,7 +328,32 @@ function ArgsSection({ name, args }: { name: string; args: Record<string, unknow
   );
 }
 
-export function ToolDetail({ tool }: { tool: ToolCard }) {
+function ToolImageGallery({ images }: { images: LightboxItem[] }) {
+  const t = useT();
+  if (images.length === 0) return null;
+  return (
+    <div className="tool-section">
+      <div className="tool-section-head">{t('图像')}</div>
+      <div className="tool-gallery">
+        {images.map((im, i) => (
+          <button
+            key={`${im.path ?? im.name}-${i}`}
+            type="button"
+            className="tool-gallery-item"
+            title={t('查看大图：{name}', { name: im.name })}
+            aria-label={t('查看大图：{name}', { name: im.name })}
+            onClick={() => useLightbox.getState().open(images, i)}
+          >
+            <img src={im.url} alt={im.name} loading="lazy" />
+            <span className="tool-gallery-name">{im.name}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ToolDetail({ tool, images }: { tool: ToolCard; images?: LightboxItem[] }) {
   const t = useT();
   const args = parseArgs(tool.args);
   const summary = useMemo(() => unwrapRawJson(tool.name, tool.summary ?? ''), [tool.name, tool.summary]);
@@ -369,6 +395,8 @@ export function ToolDetail({ tool }: { tool: ToolCard }) {
       {/* 入参常驻：跑完不再撤掉。原来只在 `pending`（running 且还没输出）时渲染，
           跑完的调用 IN 整块消失 —— 用户看到的就是"凡带参数的参数全丢"。 */}
       {!isRun && <ArgsSection name={tool.name} args={args} />}
+      {/* 这一步涉及到的图（读到的图/截屏/切图输出）：直接铺成图集，点开进大图查看器 */}
+      {images && images.length > 0 && <ToolImageGallery images={images} />}
 
       {/* One card for the whole call: IN on top, the echo below, split by a hairline.
           The echo used to carry its own box, which left the arguments floating outside

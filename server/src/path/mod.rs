@@ -416,16 +416,63 @@ pub fn extract_anchor_paths(input: &str) -> Vec<String> {
     candidates
 }
 
-/// 截断锚定候选：遇 CJK/引号/行尾停，trim 尾随分隔符
+/// 候选串里**不可能属于 Windows 路径**的字符：汉字、CJK/全角标点、中文引号。
+/// 这些字符一旦出现在路径中间，只可能是"路径 + 中文说明文字"粘在一起了。
+fn is_path_stop_char(c: char) -> bool {
+    matches!(c,
+        '\u{3000}'..='\u{303f}'   // CJK 标点（。，、；：「」等）
+        | '\u{4e00}'..='\u{9fff}' // 汉字
+        | '\u{ff00}'..='\u{ffef}' // 全角字符（，：；等）
+        | '\u{2018}'..='\u{201d}' // 中文引号 ‘’“”
+    )
+}
+
+/// 截断锚定候选（**存在性优先**，宁可多试一次 stat，也不许切坏真实路径）。
+///
+/// ① 整串真实存在 → 原样返回；
+/// ② 否则按"非路径字符"从后往前取**最长存在前缀**（`D:\项目\src 里改…` 也能取回真实目录）；
+/// ③ 都不存在 → 沿用旧语义：第一个非路径字符前截断（示例/占位文本不当真）。
+///
+/// 历史事故（本函数旧语义"遇汉字即切"的直接受害者）：附件上下文里
+/// `…\attachments\20261108-UI规划-v1.md` 被切成 `…\attachments\20261108-UI` 这个幽灵目录，
+/// 它被当成会话工作区写进库 → MCP 的 `--root` 全线错位（详见 memory::ensure_session_workspace）。
 fn cut_anchor(s: &str) -> String {
-    let cut = s
-        .find(|c: char| ('\u{4e00}'..='\u{9fff}').contains(&c))
-        .unwrap_or(s.len());
-    s[..cut]
-        .trim()
-        .trim_end_matches(['\\', '/'])
-        .trim_end()
-        .to_string()
+    let tidy = |t: &str| {
+        t.trim()
+            .trim_end_matches(['\\', '/'])
+            .trim_end()
+            .to_string()
+    };
+
+    // ① 整串命中（真实存在的文件/目录，含中文名）
+    let full = tidy(s);
+    if full.is_empty() {
+        return String::new();
+    }
+    if Path::new(&full).exists() {
+        return full;
+    }
+
+    // ② 最长存在前缀（断点即"非路径字符"所在位置，从后往前）
+    let mut cuts: Vec<usize> = s
+        .char_indices()
+        .filter(|(_, c)| is_path_stop_char(*c))
+        .map(|(i, _)| i)
+        .collect();
+    cuts.reverse();
+    for i in cuts {
+        let cand = tidy(&s[..i]);
+        if cand.is_empty() {
+            continue;
+        }
+        if Path::new(&cand).exists() {
+            return cand;
+        }
+    }
+
+    // ③ 兜底：第一个非路径字符前截断（旧语义，保证不把说明文字当路径）
+    let cut = s.find(is_path_stop_char).unwrap_or(s.len());
+    tidy(&s[..cut])
 }
 
 /// 检测"意图描述占位符"：模型把计划阶段描述（"待定位的解压源码文件"、"<源文件>"、

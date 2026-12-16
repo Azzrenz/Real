@@ -1,5 +1,7 @@
 //! 记忆域：多轮记忆 + 工作区解析 + 项目画像 + 主题加权/偏好/凭证
 
+pub mod cognition;
+pub mod exocortex;
 pub mod journal;
 pub mod memory;
 pub mod project_profile;

@@ -15,7 +15,7 @@ export function Toast() {
       {toasts.map((item) => (
         <div key={item.id} className={`toast toast--${item.kind}`} role={item.kind === 'error' ? 'alert' : 'status'}>
           <Icon name={ICON[item.kind]} size={14} className="toast-icon" />
-          <span className="toast-text">{item.text}</span>
+          <span className="toast-text">{item.text}{item.count > 1 && <span className="toast-count"> ×{item.count}</span>}</span>
           <button className="toast-close" onClick={() => dismiss(item.id)} aria-label={t('关闭提示')}>
             <Icon name="x" size={12} />
           </button>

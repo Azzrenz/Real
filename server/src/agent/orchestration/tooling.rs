@@ -44,3 +44,14 @@ pub fn tool_envelope_secs(env_default: u64, tool: &str, args: &serde_json::Value
     }
     t
 }
+
+/// 可以并发执行的只读工具（无副作用、互不依赖）。写/跑类不在内：它们要过确认门、
+/// 要按顺序记账，走原来的串行路径。
+pub fn is_parallel_readonly(name: &str) -> bool {
+    matches!(
+        name,
+        // 设计评审/规范检查：只读文件、只出结论，不落盘（project_state 会写状态，不在内）
+        "read" | "list" | "search" | "proc_status" | "web_fetch" | "web_search"
+            | "design_memory_search" | "design_critique" | "design_lint"
+    )
+}

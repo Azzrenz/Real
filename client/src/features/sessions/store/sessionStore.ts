@@ -42,7 +42,7 @@ interface SessionState {
   error: string | null;
 
   fetchSessions: () => Promise<void>;
-  createSession: (title?: string, systemPrompt?: string) => Promise<Session>;
+  createSession: (title?: string, systemPrompt?: string, agentId?: string) => Promise<Session>;
   selectSession: (id: string) => Promise<void>;
   /** Back to the start page. The one way to drop the selection, so the remembered id goes with it. */
   clearCurrent: () => void;
@@ -50,6 +50,8 @@ interface SessionState {
   appendLocalMessage: (sessionId: string, content: string, atts?: unknown[]) => void;
   deleteSession: (id: string) => Promise<void>;
   renameSession: (id: string, title: string) => Promise<void>;
+  /** 把这件事挂到某个 Agent 名下（`''` = 默认人格）。 */
+  setSessionAgent: (id: string, agentId: string) => Promise<void>;
 
   setSessionModel: (id: string, model: string) => void;
   /** Page one batch further back and replay. Returns whether anything was fetched. */
@@ -100,8 +102,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
-  createSession: async (title = t('新任务'), systemPrompt = '') => {
-    const res = await sessionsApi.create(title, systemPrompt);
+  createSession: async (title = t('新任务'), systemPrompt = '', agentId = '') => {
+    const res = await sessionsApi.create(title, systemPrompt, agentId);
     await get().fetchSessions();
     return res.session;
   },
@@ -242,6 +244,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const t = title.trim();
     if (!t) return;
     await sessionsApi.rename(id, t);
+    await get().fetchSessions();
+  },
+
+  /** Bind this task to an agent (or `''` for the default persona). */
+  setSessionAgent: async (id: string, agentId: string) => {
+    await sessionsApi.setAgent(id, agentId);
     await get().fetchSessions();
   },
 }));

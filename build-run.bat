@@ -6,6 +6,11 @@ rem ============================================================
 rem  Real: one-click build and run
 rem
 rem  Prerequisites: Node.js 18+ and Rust 1.75+.
+rem  Node is auto-detected in this order: REAL_NODE_HOME, a copy under
+rem  .toolchain\node next to this script, ..\tools\node-v26.5.0-win-x64
+rem  (relative to this script, so a drive-letter change is harmless),
+rem  D:\tools\node-v26.5.0-win-x64, then PATH. Set REAL_NODE_HOME if you
+rem  keep Node somewhere else.
 rem  Everything else is automatic -- frontend dependencies are
 rem  installed on first run, server\.env is seeded from the
 rem  template, then the backend and the desktop shell start.
@@ -20,12 +25,62 @@ echo   Real - Build and Run
 echo ============================================
 
 echo [1/5] Checking toolchain...
-where node >nul 2>nul
+rem ---- Node.js: relative path beats absolute path ----------------
+rem %~dp0 = this .bat's own folder, NOT the current directory.
+rem Resolve order: env override > project-local > sibling tools folder
+rem (relative) > old absolute fallback > PATH. The winning folder is
+rem prepended to PATH so npm / npx come from the very same Node.
+set "NODE_HOME="
+if defined REAL_NODE_HOME if exist "%REAL_NODE_HOME%\node.exe" set "NODE_HOME=%REAL_NODE_HOME%"
+if not defined NODE_HOME if exist "%~dp0.toolchain\node\node.exe" set "NODE_HOME=%~dp0.toolchain\node"
+if not defined NODE_HOME if exist "%~dp0..\tools\node-v26.5.0-win-x64\node.exe" set "NODE_HOME=%~dp0..\tools\node-v26.5.0-win-x64"
+if not defined NODE_HOME if exist "D:\tools\node-v26.5.0-win-x64\node.exe" set "NODE_HOME=D:\tools\node-v26.5.0-win-x64"
+if defined NODE_HOME (
+    set "PATH=%NODE_HOME%;%PATH%"
+    echo        node: %NODE_HOME%\node.exe
+) else (
+    where node >nul 2>nul
+    if errorlevel 1 goto no_node
+)
+node --version
 if errorlevel 1 goto no_node
+where npm >nul 2>nul
+if errorlevel 1 goto no_node
+
+rem ---- Rust / cargo: same idea, only as a fallback ---------------
+rem cargo.exe here is a rustup shim. It needs RUSTUP_HOME / CARGO_HOME
+rem pointing at the SAME portable tree, otherwise rustup looks in
+rem %USERPROFILE%\.rustup, finds no default toolchain, and dies with
+rem "could not choose a version of cargo to run".
+rem
+rem IMPORTANT: the complete toolchain is under ..\tools\toolchains
+rem (cargo + rustc + rust-std + manifests). ..\tools\rustup\toolchains
+rem only holds a partial cargo+clippy install; using it as RUSTUP_HOME
+rem gives "Missing manifest in toolchain ...". So RUSTUP_HOME must be
+rem ..\tools, not ..\tools\rustup.
+where cargo >nul 2>nul
+if not errorlevel 1 goto cargo_ready
+if not defined RUSTUP_TOOLCHAIN set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc"
+if exist "%~dp0..\tools\cargo\bin\cargo.exe" (
+    set "RUSTUP_HOME=%~dp0..\tools"
+    set "CARGO_HOME=%~dp0..\tools\cargo"
+    set "PATH=%~dp0..\tools\cargo\bin;%PATH%"
+    echo        cargo: %~dp0..\tools\cargo\bin\cargo.exe
+    goto cargo_found
+)
+if exist "D:\tools\cargo\bin\cargo.exe" (
+    set "RUSTUP_HOME=D:\tools"
+    set "CARGO_HOME=D:\tools\cargo"
+    set "PATH=D:\tools\cargo\bin;%PATH%"
+    echo        cargo: D:\tools\cargo\bin\cargo.exe
+    goto cargo_found
+)
+:cargo_found
 where cargo >nul 2>nul
 if errorlevel 1 goto no_cargo
-node --version
+:cargo_ready
 cargo --version
+rustc --version
 
 echo [2/5] Preparing configuration...
 if exist "%~dp0server\.env" goto env_ready
@@ -117,17 +172,21 @@ goto eof
 :no_node
 echo.
 echo [ERROR] Node.js not found.
-echo         Install the LTS version from https://nodejs.org/
-echo         then run this script again.
+echo         Looked in: %%REAL_NODE_HOME%%, .\.toolchain\node,
+echo         ..\tools\node-v26.5.0-win-x64, D:\tools\node-v26.5.0-win-x64,
+echo         and PATH. Keep the portable folder in one of those places,
+echo         or set REAL_NODE_HOME to its full path, then run again.
 echo.
 pause
 exit /b 1
 
 :no_cargo
 echo.
-echo [ERROR] Rust not found.
-echo         Install it from https://rustup.rs/  (the default install is fine)
-echo         then run this script again.
+echo [ERROR] Rust/cargo not found.
+echo         Looked in PATH, ..\tools\cargo\bin and D:\tools\cargo\bin.
+echo         If you use a portable rustup, keep cargo\bin, rustup and
+echo         the installed toolchains together under ..\tools, or set
+echo         RUSTUP_HOME / CARGO_HOME yourself, then run again.
 echo.
 pause
 exit /b 1

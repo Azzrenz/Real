@@ -324,6 +324,12 @@ pub fn current_multiplier() -> f64 {
     }
 }
 
+/// 峰谷时段表：前端模型菜单要显示「高峰时段」，并自己判断此刻是不是高峰
+/// （长驻窗口下后端那份快照会过期，规则一致才敢在前端复算）。
+pub fn peak_schedule() -> &'static PeakConfig {
+    &load_pricing().peak
+}
+
 /// 计算一次调用费用（已含峰谷倍率；multiplier 可注入供测试）
 pub fn cost_of(
     model: &str,

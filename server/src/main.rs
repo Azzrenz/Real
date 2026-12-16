@@ -16,6 +16,7 @@ mod path;
 mod pricing;
 mod routes;
 mod scheduler;
+mod skills;
 mod sse;
 mod state;
 mod tools;
@@ -68,6 +69,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ---- 数据库 ----
     let pool = db::init_pool(&cfg).await?;
+    // 暴露只读句柄给工具层（设计记忆外核等无 pool 参数的 BuiltinTool 用）
+    db::set_global_pool(&pool);
+    // Agent 身份层播种（幂等）：表为空时建一个默认 Agent，界面第一次打开就有个能改的名字
+    agent::persona::seed_if_empty(&pool).await;
     // 清理 confirm 瞬时事件（防回放触发遮罩）
     match db::repos::purge_confirm_events(&pool).await {
         Ok(n) => {

@@ -69,6 +69,18 @@ mod tests {
         assert!(is_usable_workspace(&td.display().to_string()), "真实目录应可用");
     }
 
+    #[test]
+    fn attachment_staging_detected_regardless_of_existence() {
+        // 判定只看形态（不 stat）：附件上下文里带出来的路径往往正是这个形态——
+        // 会话工作区一旦落到这里，MCP 的 --root 就指向 Real 自己的暂存区（历史事故）。
+        assert!(is_attachment_staging(
+            r"D:\RealData\projects\20261108-ui-6b751c\tasks\20261108T153423+0800\attachments"
+        ));
+        assert!(is_attachment_staging(r"D:/x/projects/p/tasks/2026/attachments/"));
+        assert!(!is_attachment_staging(r"D:\Clef"));
+        assert!(!is_attachment_staging(r"D:\RealData\projects\p\tasks\2026"));
+    }
+
     async fn test_pool() -> sqlx::SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)

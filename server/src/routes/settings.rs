@@ -15,6 +15,12 @@ use std::net::SocketAddr;
 
 /// ⚠️ `allow(dead_code)`：本结构是**请求契约** —— 字段的意义是"接受前端提交"，
 #[allow(dead_code)]
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct ModelEffortPatch {
+    pub model: String,
+    pub effort: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateSettingsReq {
     /// Some("real"/"mock") 更新；None 不变
@@ -30,6 +36,12 @@ pub struct UpdateSettingsReq {
     pub thinking_mode: Option<String>,
     /// 思考强度（E7）：low/high/max
     pub thinking_effort: Option<String>,
+    /// 按模型覆盖思考强度：`{model, effort}`；effort 为空串 = 清除该模型的覆盖（回落到全局规则）。
+    pub model_effort: Option<ModelEffortPatch>,
+    /// 电脑操作（CUA）总开关：截图 + 鼠标键盘
+    pub computer_use: Option<bool>,
+    /// 电脑操作模式：`background`（默认，后台 UIA 语义通道）| `drive`（接管：坐标+模拟键鼠）
+    pub computer_use_mode: Option<String>,
     /// 长期记忆作用域：`shared`（按工作区跨会话共享）| `session`（只在本任务可见）。
     pub memory_scope: Option<String>,
     /// 输出语言（思考/旁白/工具卡片文案）：`zh` | `en`；缺省 `zh`。
@@ -38,18 +50,26 @@ pub struct UpdateSettingsReq {
     // ---- 收敛/记忆调优（设置面板「调优」页，热生效）----
     pub max_rounds: Option<u64>,
     /// 上下文 token 硬预算（≥10_000 生效；默认 150_000）
+    /// ⚠️ 锁定项：接受但不落库（2026-09-25 决定，见下方 tuning_fields 说明）。
+    #[allow(dead_code)]
     pub compact_trigger: Option<u64>,
     /// 记忆压缩保留原文条数（≥1；默认 20）
+    #[allow(dead_code)]
     pub compact_keep_raw: Option<u64>,
     /// 记忆压缩压力阈值（累计字符 ≥1_000；默认 60_000）
+    #[allow(dead_code)]
     pub compact_pressure_chars: Option<u64>,
     /// 任务内保留最近工具输出条数（1..=50；默认 3）
+    #[allow(dead_code)]
     pub task_keep_outputs: Option<u64>,
     /// 正文保留最近**回合**数（2..=200；默认 2）
+    #[allow(dead_code)]
     pub archive_keep_recent: Option<u64>,
     /// 正文归档启动字节门槛（≥1_000；默认 60_000）
+    #[allow(dead_code)]
     pub max_output_tokens: Option<u64>,
     /// 任务内瘦身起切线（字节，128..=4_000_000；默认 2_304）——工具输出超过它才被压。
+    #[allow(dead_code)]
     pub task_stub_min_bytes: Option<u64>,
     /// read 全文落盘线（字符，1_000..=1_000_000；默认 8_000）——超过才落盘。
     pub read_spill_threshold_chars: Option<u64>,
@@ -173,6 +193,8 @@ async fn build_settings(state: &AppState, remote: bool) -> AppResult<Json<Value>
         .map(|id| json!({ "id": id, "label": label_of(id) }))
         .collect();
     // 厂商分组（界面按厂商分组展示 + 切换模型时取该厂商端点）。
+    // 厂商级字段：能力（看图 / 联网搜索）、思考怪癖、上游协议 —— 模型菜单的悬停详情卡要用。
+    // 型号级字段：上下文窗口、最大输出 token、计价档位（每百万 token 的元价）。
     let providers: Vec<Value> = crate::model::catalog::provider_list()
         .iter()
         .map(|p| {
@@ -180,12 +202,49 @@ async fn build_settings(state: &AppState, remote: bool) -> AppResult<Json<Value>
                 "id": p.id,
                 "name": if p.name.is_empty() { p.id.clone() } else { p.name.clone() },
                 "base_url": p.base_url,
+                "vision": p.vision,
+                "web_search": p.provides_web_search,
+                "thinking": p.thinking,
+                "protocol": p.protocol,
                 "models": p.models.iter()
-                    .map(|m| json!({"id": m.id, "label": m.display_name()}))
+                    .map(|m| {
+                        // 上下文窗口：档案里写了就以档案为准；老档案没写（0）时回落
+                        // 计价表里的窗口 —— 那是同一批厂商给出的规格，不是编的数。
+                        let ctx = if m.context_window > 0 {
+                            m.context_window
+                        } else {
+                            crate::pricing::model_price(&m.id).map(|p| p.context_window as u32).unwrap_or(0)
+                        };
+                        let mut mv = json!({
+                            "id": m.id,
+                            "label": m.display_name(),
+                            "desc": m.desc,
+                            "ctx": ctx,
+                            "max_output": m.max_output_tokens,
+                        });
+                        // 计价档位：按前缀匹配（glm-5.3-flash-0731 → glm-5.3-flash），
+                        // 未登记价格的型号没有这一项 —— 前端显示「—」，不编数。
+                        if let Some(pr) = crate::pricing::model_price(&m.id) {
+                            mv["price"] = json!({
+                                "input_miss": pr.input_miss,
+                                "input_cached": pr.input_cached,
+                                "output": pr.output,
+                                "flat": pr.flat_pricing,
+                            });
+                        }
+                        mv
+                    })
                     .collect::<Vec<_>>(),
             })
         })
         .collect();
+    // 当前峰谷状态：此刻是不是高峰、乘几倍（一口价模型不吃这个倍率）。
+    // 时段表一并发：长驻窗口里后端那份快照会过期，前端按同一套规则自己复算。
+    let pricing_now = json!({
+        "peak": crate::pricing::is_peak_hour(),
+        "multiplier": crate::pricing::current_multiplier(),
+        "schedule": serde_json::to_value(crate::pricing::peak_schedule()).unwrap_or(Value::Null),
+    });
     // 长期记忆作用域（`settings` 表键 `memory_scope`）——不在 `RuntimeSettings` 里，
     let memory_scope = repos::get_setting(&state.pool, "memory_scope")
         .await
@@ -233,12 +292,20 @@ async fn build_settings(state: &AppState, remote: bool) -> AppResult<Json<Value>
         "default_system_prompt": s.default_system_prompt,
         "thinking_mode": s.thinking_mode,
         "thinking_effort": s.thinking_effort,
+        // 按模型的思考强度覆盖（模型菜单里每个模型自己的那一档）
+        "model_efforts": s.model_efforts,
+        // 电脑操作（CUA）总开关
+        "computer_use": s.computer_use,
+        // 电脑操作模式（默认 background = 后台语义，不碰鼠标）
+        "computer_use_mode": s.computer_use_mode,
         // 长期记忆作用域：`shared` = 按工作区跨会话共享；`session` = 只在本任务可见
         "memory_scope": memory_scope,
         "models": models,
         "model_labels": model_labels,
         // 厂商分组（id/name/base_url/型号+版本名）——前端据此分组与取端点
         "providers": providers,
+        // 此刻的峰谷状态（模型菜单详情卡显示「高峰 ×N / 平峰」）
+        "pricing_now": pricing_now,
         // 收敛/记忆调优（设置面板「调优」页；保存即热生效）
         "max_rounds": crate::config::settings::tuning_snapshot().max_rounds,
         "compact_trigger": crate::config::settings::tuning_snapshot().compact_trigger,
@@ -365,7 +432,12 @@ pub async fn put(
         }
     }
 
-    // ---- 会话级切换：写本会话，并让**全局默认同步跟上** ----
+    // ---- 会话级切换：只写本会话（C 方案：不动全局默认）----
+    // 带 session_id 的 model 改动，语义是「这个任务换模型」，不是「改默认值」。过去两者
+    // 混在一起：在 A 任务里点一次芯片，所有没自己选过模型的任务、以及之后新建的任务都
+    // 跟着转。端点与密钥不依赖全局字段 —— 请求侧走 `credentials_for(model)` 按厂商档案
+    // 解析，档案在上面的 `switch_model_for_session` 里已经写入。
+    let scoped = req.session_id.is_some() && req.model.is_some();
     if let (Some(sid), Some(m)) = (req.session_id.as_deref(), req.model.as_deref()) {
         switch_model_for_session(
             &state,
@@ -375,10 +447,13 @@ pub async fn put(
             base_override.map(|s| s.as_str()),
         )
         .await?;
+        // 「最近一次选择」：仅作为**新建任务**的初值，不回头影响任何既有任务。
+        repos::set_setting(&state.pool, "recent_model", m.trim()).await?;
     }
 
     // ---- 持久化 + 更新内存（一次事务语义：先 DB 后内存，失败即回滚内存不写） ----
-    if let Some(key) = &req.api_key {
+    // 会话级切换到此为止：下面的全局字段（活跃 Key / 端点 / 默认模型）一概不碰。
+    if let Some(key) = req.api_key.as_ref().filter(|_| !scoped) {
         if key.trim().is_empty() {
             repos::delete_setting(&state.pool, "api_key").await?;
             state.settings.write().await.api_key = None;
@@ -410,12 +485,12 @@ pub async fn put(
             };
         }
     }
-    if let Some(url) = base_override {
+    if let Some(url) = base_override.filter(|_| !scoped) {
         repos::set_setting(&state.pool, "base_url", url).await?;
         repos::set_setting(&state.pool, &base_slot(&provider), url).await?;
         state.settings.write().await.base_url = url.clone();
     }
-    if let Some(m) = &req.model {
+    if let Some(m) = req.model.as_ref().filter(|_| !scoped) {
         // 离开当前 provider 前，把当前生效凭据/地址快照进其档案
         let current_model = state.settings.read().await.model.clone();
         let current_provider = provider_of(&current_model);
@@ -436,6 +511,8 @@ pub async fn put(
 
         repos::set_setting(&state.pool, "model", m).await?;
         state.settings.write().await.model = m.clone();
+        // 改默认值也是一次"选择"：新建任务照它起步（默认值与最近使用不会互相打架）。
+        repos::set_setting(&state.pool, "recent_model", m).await?;
 
         // 切模型 = 切 provider：base_url + api_key 从档案联动解析
         if base_override.is_none() {
@@ -519,6 +596,38 @@ pub async fn put(
         state.settings.write().await.thinking_effort = e.clone();
     }
     // ---- 长期记忆作用域（热更；读侧 = 注入，写侧 = 落库，共用 `repos::memory_scope_shared`）----
+    if let Some(me) = &req.model_effort {
+        let model = me.model.trim();
+        if model.is_empty() {
+            return Err(AppError::Validation("model_effort.model 不能为空".into()));
+        }
+        let effort = me.effort.trim();
+        let mut prefs = state.settings.read().await.model_efforts.clone();
+        if effort.is_empty() {
+            prefs.remove(model);
+        } else if matches!(effort, "low" | "high" | "max" | "none") {
+            prefs.insert(model.to_string(), effort.to_string());
+        } else {
+            return Err(AppError::Validation("model_effort.effort 必须是 low/high/max/none（或空串清除）".into()));
+        }
+        let json = serde_json::to_string(&prefs).unwrap_or_else(|_| "{}".into());
+        repos::set_setting(&state.pool, "model_efforts", &json).await?;
+        state.settings.write().await.model_efforts = prefs;
+    }
+    if let Some(on) = req.computer_use {
+        repos::set_setting(&state.pool, "computer_use", if on { "on" } else { "off" }).await?;
+        state.settings.write().await.computer_use = on;
+    }
+    if let Some(mode) = &req.computer_use_mode {
+        if !matches!(mode.as_str(), "background" | "drive") {
+            return Err(AppError::Validation(
+                "computer_use_mode 必须是 background / drive".into(),
+            ));
+        }
+        repos::set_setting(&state.pool, "computer_use_mode", mode).await?;
+        state.settings.write().await.computer_use_mode = mode.clone();
+    }
+
     if let Some(v) = &req.memory_scope {
         if !matches!(v.as_str(), "shared" | "session") {
             return Err(AppError::Validation(

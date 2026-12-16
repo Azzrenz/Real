@@ -18,7 +18,7 @@ pub fn skills_root() -> PathBuf {
 }
 
 /// 目录名消毒：只留 字母/数字/中文/连字符/下划线，防路径逃逸
-fn sanitize_name(raw: &str) -> String {
+pub fn sanitize_skill_name(raw: &str) -> String {
     raw.trim()
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
@@ -41,6 +41,8 @@ pub struct SkillEntry {
     pub outline: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub summary: String,
+    /// 装上了但可以关掉：关掉 = 不注入、不出现在索引里，文件一个字不动。
+    pub enabled: bool,
 }
 
 /// 抽导语：H1 之后到首个二级标题为止的段落，去 `>` 与 `**`，超 400 字截断。
@@ -125,11 +127,35 @@ pub fn parse_skill_md(raw: &str) -> (String, String, String, String) {
             }
         }
     }
+    // 没有 frontmatter 的技能（市场装的包、手写的 md）不该因此变成"不存在"：
+    // 退回一级标题当名字，再退回第一段当描述。
+    if name.trim().is_empty() {
+        for line in body.lines() {
+            let t = line.trim();
+            if let Some(h) = t.strip_prefix('#') {
+                let h = h.trim_start_matches('#').trim();
+                if !h.is_empty() {
+                    name = h.to_string();
+                    break;
+                }
+            }
+        }
+    }
+    if description.trim().is_empty() {
+        for line in body.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with("<!--") {
+                continue;
+            }
+            description = t.chars().take(120).collect();
+            break;
+        }
+    }
     (name, description, category, body)
 }
 
 fn skill_file(name: &str) -> AppResult<PathBuf> {
-    let n = sanitize_name(name);
+    let n = sanitize_skill_name(name);
     if n.is_empty() {
         return Err(AppError::Validation("技能名不能为空".into()));
     }
@@ -137,7 +163,7 @@ fn skill_file(name: &str) -> AppResult<PathBuf> {
 }
 
 /// GET /api/skills —— 技能目录清单（薄索引：name + description）
-pub async fn list_skills(State(_): State<crate::state::AppState>) -> AppResult<Json<Value>> {
+pub async fn list_skills(State(state): State<crate::state::AppState>) -> AppResult<Json<Value>> {
     let root = skills_root();
     let mut skills = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&root) {
@@ -146,12 +172,21 @@ pub async fn list_skills(State(_): State<crate::state::AppState>) -> AppResult<J
             if let Ok(raw) = std::fs::read_to_string(&f) {
                 let (name, description, category, body) = parse_skill_md(&raw);
                 if !name.is_empty() {
+                    // 开启判定只有一处：market::is_enabled（老技能/手工创建的默认开）；
+                    // 读不出来就按"关"报，宁可少显示，也不冒充用户把开关掰回去。
+                    let enabled = crate::skills::market::is_enabled(&state.pool, &name)
+                        .await
+                        .unwrap_or_else(|e| {
+                            tracing::warn!(skill = %name, error = %e, "技能开关读取失败，界面按「关」显示");
+                            false
+                        });
                     skills.push(SkillEntry {
                         outline: extract_outline(&body, 12),
                         summary: extract_summary(&body),
                         name,
                         description,
                         category,
+                        enabled,
                     });
                 }
             }
@@ -193,7 +228,7 @@ pub async fn create_skill(
     Json(req): Json<SkillBody>,
 ) -> AppResult<Json<Value>> {
     let _ = _ws;
-    let name = sanitize_name(&req.name);
+    let name = sanitize_skill_name(&req.name);
     if name.is_empty() {
         return Err(AppError::Validation("技能名不能为空（字母/数字/中文/-/_）".into()));
     }
@@ -243,7 +278,7 @@ fn skill_dir_by_name(name: &str) -> Option<PathBuf> {
         }
     }
     // 兜底：目录名恰等于 name
-    let d = root.join(sanitize_name(name));
+    let d = root.join(sanitize_skill_name(name));
     if d.is_dir() {
         Some(d)
     } else {
@@ -327,8 +362,8 @@ mod tests {
 
     #[test]
     fn sanitize_rejects_path_escape() {
-        assert_eq!(sanitize_name("../../etc/passwd"), "etcpasswd");
-        assert_eq!(sanitize_name("  my skill! "), "myskill");
+        assert_eq!(sanitize_skill_name("../../etc/passwd"), "etcpasswd");
+        assert_eq!(sanitize_skill_name("  my skill! "), "myskill");
     }
 }
 
@@ -342,7 +377,7 @@ pub async fn rename_skill(
     AxumPath(name): AxumPath<String>,
     Json(req): Json<RenameBody>,
 ) -> AppResult<Json<Value>> {
-    let new = sanitize_name(&req.new_name);
+    let new = sanitize_skill_name(&req.new_name);
     if new.is_empty() {
         return Err(AppError::Validation("新技能名不能为空（字母/数字/中文/-/_）".into()));
     }
@@ -402,43 +437,276 @@ pub async fn delete_skill(
 
 /// POST /api/skills/absorb —— 沉淀候选一键落盘（09-10 用户：预览卡要能写入）。
 pub async fn absorb_candidate(Json(req): Json<SkillBody>) -> AppResult<Json<Value>> {
-    let name = sanitize_name(&req.name);
+    let v = write_absorbed_skill(
+        &req.name,
+        &req.description,
+        &req.prompt,
+        req.category.as_deref(),
+        req.merge_into.as_deref(),
+    )?;
+    Ok(Json(v))
+}
+
+/// 沉淀候选的**落盘实现**（absorb 路由与养成层「采纳」共用，两条路不许各写一份）。
+///
+/// 两条兜底：
+/// 1. **绝不覆盖已有技能**。同名技能已存在时按"追加一段"处理——覆盖等于把用户
+///    写了很久的工作流删掉，而沉淀只是一条新经验。
+/// 2. **同一段不追加第二次**。重试、双击、状态回写失败后的再点，都不会把同一段
+///    经验复制两遍（`## <名字>` 已存在即视为已完成）。
+///
+/// 返回 `{ok, created}`（新建）、`{ok, merged_into}`（追加/并入）或
+/// `{ok, merged_into, already:true}`（这一段已经在里面了）。
+pub fn write_absorbed_skill(
+    raw_name: &str,
+    description: &str,
+    prompt: &str,
+    category: Option<&str>,
+    merge_into: Option<&str>,
+) -> AppResult<Value> {
+    write_absorbed_skill_at(&skills_root(), raw_name, description, prompt, category, merge_into)
+}
+
+/// 同上，但**显式给根目录**：测试用临时目录跑真写盘，不碰用户的技能库。
+pub fn write_absorbed_skill_at(
+    root: &std::path::Path,
+    raw_name: &str,
+    description: &str,
+    prompt: &str,
+    category: Option<&str>,
+    merge_into: Option<&str>,
+) -> AppResult<Value> {
+    let name = sanitize_skill_name(raw_name);
     if name.is_empty() {
         return Err(AppError::Validation("技能名不能为空（字母/数字/中文/-/_）".into()));
     }
-    if req.prompt.trim().is_empty() {
+    if prompt.trim().is_empty() {
         return Err(AppError::Validation("沉淀正文（summary+证据）不能为空".into()));
     }
-    match req.merge_into.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(target) => {
-            let t = sanitize_name(target);
-            let p = skills_root().join(&t).join("SKILL.md");
-            if !p.exists() {
-                return Err(AppError::Validation(format!("并入目标技能不存在: {t}")));
-            }
-            use std::io::Write;
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&p)
-                .map_err(|e| AppError::Internal(format!("打开目标技能失败: {e}")))?;
-            writeln!(f, "\n## {name}\n\n{}\n", req.prompt.trim())
-                .map_err(|e| AppError::Internal(format!("追加失败: {e}")))?;
-            Ok(Json(serde_json::json!({ "ok": true, "merged_into": t })))
+    let explicit = merge_into
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(sanitize_skill_name)
+        .filter(|t| !t.is_empty());
+    // 没指定并入目标时，"同名技能"就是目标（存在则追加、不存在则新建）
+    let target_dir = explicit.clone().unwrap_or_else(|| name.clone());
+    let p = root.join(&target_dir).join("SKILL.md");
+
+    if p.exists() {
+        let raw = std::fs::read_to_string(&p)
+            .map_err(|e| AppError::Internal(format!("读取目标技能失败: {e}")))?;
+        let heading = format!("## {name}");
+        if raw.lines().any(|l| l.trim() == heading) {
+            return Ok(serde_json::json!({
+                "ok": true, "merged_into": target_dir, "already": true
+            }));
         }
-        None => {
-            let dir = skills_root().join(&name);
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| AppError::Internal(format!("创建技能目录失败: {e}")))?;
-            let cat = req.category.as_deref().unwrap_or("").trim().to_string();
-            let cat_line = if cat.is_empty() { String::new() } else { format!("category: {cat}\n") };
-            let md = format!(
-                "---\nname: {name}\ndescription: {}\n{cat_line}---\n\n{}\n",
-                req.description.trim(),
-                req.prompt.trim()
-            );
-            std::fs::write(dir.join("SKILL.md"), md)
-                .map_err(|e| AppError::Internal(format!("写入 SKILL.md 失败: {e}")))?;
-            Ok(Json(serde_json::json!({ "ok": true, "created": name })))
-        }
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .map_err(|e| AppError::Internal(format!("打开目标技能失败: {e}")))?;
+        writeln!(f, "\n{heading}\n\n{}\n", prompt.trim())
+            .map_err(|e| AppError::Internal(format!("追加失败: {e}")))?;
+        return Ok(serde_json::json!({ "ok": true, "merged_into": target_dir }));
     }
+    if explicit.is_some() {
+        return Err(AppError::Validation(format!("并入目标技能不存在: {target_dir}")));
+    }
+
+    let dir = root.join(&name);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AppError::Internal(format!("创建技能目录失败: {e}")))?;
+    let cat = category.unwrap_or("").trim();
+    let cat_line = if cat.is_empty() { String::new() } else { format!("category: {cat}\n") };
+    let md = format!(
+        "---\nname: {name}\ndescription: {}\n{cat_line}---\n\n{}\n",
+        description.trim(),
+        prompt.trim()
+    );
+    std::fs::write(dir.join("SKILL.md"), md)
+        .map_err(|e| AppError::Internal(format!("写入 SKILL.md 失败: {e}")))?;
+    Ok(serde_json::json!({ "ok": true, "created": name }))
+}
+
+// ── 技能市场（P3）──
+
+/// 停用名单：注入侧要一次拿到，避免逐个查库。
+///
+/// 返回 `Err` 时调用方**必须当作"读不到"处理**（本轮不注入技能），
+/// 不能当成"没有停用的"——那会把用户关掉的技能重新塞回提示词。
+pub async fn disabled_names(
+    pool: &sqlx::SqlitePool,
+) -> AppResult<std::collections::HashSet<String>> {
+    Ok(crate::skills::market::list_state(pool)
+        .await?
+        .into_iter()
+        .filter(|s| !s.enabled)
+        .map(|s| s.name)
+        .collect())
+}
+
+/// 界面选中的本地技能包：base64 只是把文件搬到本机服务端的编码，不是新的安装来源。
+#[derive(Debug, Deserialize)]
+pub struct InspectLocalReq {
+    pub bytes_base64: String,
+}
+
+/// POST /api/skills/inspect-local —— 只看不装，返回权限清单与校验和
+pub async fn inspect_local(Json(req): Json<InspectLocalReq>) -> AppResult<Json<Value>> {
+    let bytes = decode_package_bytes(&req.bytes_base64)?;
+    let p = crate::skills::market::inspect_zip(&bytes).map_err(AppError::Validation)?;
+    Ok(Json(json!({
+        "ok": true,
+        "name": p.name,
+        "version": p.version,
+        "summary": p.summary,
+        "sha256": p.sha256,
+        "permissions": p.permissions,
+        "permission_text": p.permissions.summary(),
+    })))
+}
+
+fn decode_package_bytes(raw: &str) -> AppResult<Vec<u8>> {
+    use base64::Engine;
+    // 明文上限 20MB（与解压上限一致），base64 会膨胀约 4/3
+    const MAX: usize = 20 * 1024 * 1024 * 4 / 3 + 1024;
+    if raw.len() > MAX {
+        return Err(AppError::Validation("技能包超过 20 MB 上限".into()));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(raw.as_bytes())
+        .map_err(|e| AppError::Validation(format!("文件内容编码不合法：{e}")))
+}
+
+/// GET /api/skills/market —— 索引（可配 URL 或本地 market.json）+ 已装状态
+pub async fn market_index(
+    State(state): State<crate::state::AppState>,
+) -> AppResult<Json<Value>> {
+    let root = skills_root();
+    let (source, items, hint) = crate::skills::market::load_index(&root).await;
+    let states = crate::skills::market::list_state(&state.pool).await?;
+    Ok(Json(json!({
+        "source": source,
+        "hint": hint,
+        // 绝对路径要给出来：只说"放到技能目录下"，用户还得自己去找目录在哪
+        "market_path": root.join("market.json").display().to_string(),
+        "skills_root": root.display().to_string(),
+        "items": crate::skills::market::merge(&states, items),
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InstallReq {
+    /// 远程包地址（与 path 二选一）
+    #[serde(default)]
+    pub url: Option<String>,
+    /// 本地 zip 路径（与 url 二选一）
+    #[serde(default)]
+    pub path: Option<String>,
+    /// 必填：没有校验和就不装
+    pub sha256: String,
+    /// 装成什么名字（缺省取 skill.json / 顶层目录名）
+    #[serde(default)]
+    pub name: Option<String>,
+    /// 界面选中的本地包内容（base64）。与 url / path 三选一，服务端重算校验和。
+    #[serde(default)]
+    pub bytes_base64: Option<String>,
+    /// 用户在界面上看过权限清单并点了确认。
+    /// 服务端拦一道不是多此一举：脚本直接打接口时，这道门是唯一会说话的。
+    #[serde(default)]
+    pub confirm_permissions: bool,
+}
+
+/// POST /api/skills/install
+pub async fn install_skill(
+    State(state): State<crate::state::AppState>,
+    Json(req): Json<InstallReq>,
+) -> AppResult<Json<Value>> {
+    if req.sha256.trim().is_empty() {
+        return Err(AppError::Validation("缺少 sha256：没有校验和的包不装".into()));
+    }
+    if !req.confirm_permissions {
+        return Err(AppError::Validation(
+            "安装前必须确认权限清单（confirm_permissions=true）：技能正文会被注入提示词，\
+             写/执行类权限等于把目录与命令交给它"
+                .into(),
+        ));
+    }
+    let local = req
+        .bytes_base64
+        .as_deref()
+        .map(decode_package_bytes)
+        .transpose()?;
+    let bytes = if let Some(b) = local {
+        // 「界面审过的那份」必须就是「真正装上的那份」：服务端自己重算，不看客户端自称。
+        if !crate::skills::market::verify_sha256(&b, &req.sha256) {
+            return Err(AppError::Validation(format!(
+                "包内容与预览时不一致：现在是 {}，预览是 {}",
+                crate::skills::market::sha256_hex(&b),
+                req.sha256.trim()
+            )));
+        }
+        b
+    } else if let Some(u) = req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        let resp = reqwest::get(u)
+            .await
+            .map_err(|e| AppError::Validation(format!("下载失败：{e}")))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Validation(format!("下载失败：HTTP {}", resp.status())));
+        }
+        resp.bytes()
+            .await
+            .map_err(|e| AppError::Validation(format!("下载内容读取失败：{e}")))?
+            .to_vec()
+    } else if let Some(p) = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        std::fs::read(p).map_err(|e| AppError::Validation(format!("读取本地包失败：{e}")))?
+    } else {
+        return Err(AppError::Validation("url 与 path 必须给一个".into()));
+    };
+
+    let root = skills_root();
+    let it = crate::skills::market::install_zip(&root, &bytes, &req.sha256, req.name.as_deref())
+        .map_err(AppError::Validation)?;
+    let source = if let Some(p) = req.path.as_deref() {
+        p
+    } else if req.bytes_base64.is_some() {
+        "本地导入"
+    } else {
+        req.url.as_deref().unwrap_or("")
+    };
+    crate::skills::market::record_install(&state.pool, &it, source)
+        .await
+        .map_err(AppError::Validation)?;
+    tracing::info!(skill = %it.name, version = %it.version, "技能已安装");
+    Ok(Json(json!({
+        "ok": true,
+        "name": it.name,
+        "version": it.version,
+        "sha256": it.sha256,
+        "permissions": it.permissions,
+        "permission_text": it.permissions.summary(),
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EnabledReq {
+    pub enabled: bool,
+}
+
+/// POST /api/skills/{name}/enabled —— 启停只改状态，不动文件
+pub async fn set_skill_enabled(
+    State(state): State<crate::state::AppState>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<EnabledReq>,
+) -> AppResult<Json<Value>> {
+    let clean = sanitize_skill_name(&name);
+    if clean.is_empty() || !skills_root().join(&clean).join("SKILL.md").is_file() {
+        return Err(AppError::NotFound(format!("技能「{name}」不存在")));
+    }
+    crate::skills::market::set_enabled(&state.pool, &clean, req.enabled)
+        .await
+        .map_err(AppError::Validation)?;
+    tracing::info!(skill = %clean, enabled = req.enabled, "技能启停");
+    Ok(Json(json!({ "ok": true, "name": clean, "enabled": req.enabled })))
 }

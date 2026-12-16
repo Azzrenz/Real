@@ -9,6 +9,8 @@ import { durationText, titleCompact, toolEntity, tidyPurpose } from '../lib/purp
 import { openExternal } from '../../../shared/lib/openExternal';
 import { systemApi } from '../../../services/domains/system';
 import { useToastStore } from '../../../shared/store/toastStore';
+import { useLightbox, type LightboxItem } from '../../../shared/store/lightboxStore';
+import { assetUrl } from '../../../shared/lib/media';
 import { ToolDetail } from './ToolDetail';
 import '../tools.css';
 import { useT, type T } from '../../../shared/i18n';
@@ -115,10 +117,13 @@ export const ToolCardView = memo(function ToolCardView({
   tool,
   repeatNo,
   purposeOverride,
+  images,
 }: {
   tool: ToolCard;
   repeatNo?: number;
   purposeOverride?: string;
+  /** 本轮图片集合（与正文下方的图片区是同一份）。有值时，写盘到图片的工具行会带一张缩略图。 */
+  images?: LightboxItem[];
 }) {
   // Subscribing here matters: the component is memo()'d, so a language switch re-renders the parent
   // but hands down identical props -- without this the card would keep its original language.
@@ -151,6 +156,32 @@ export const ToolCardView = memo(function ToolCardView({
   // Commands are excluded: their green tokens are words from the sentence, not a path.
   const filePath =
     !isCmd && typeof tool.path === 'string' && tool.path.trim() ? tool.path.trim() : '';
+  // 这一步写的正好是本轮的某张图：给行内一张缩略图。判据是"同一路径"，不是按扩展名
+  // 再猜一遍 —— images 本来就是从同一批产物里筛出来的图，两边不该有两套规则。
+  const imageIdx = filePath && images?.length
+    ? images.findIndex((it) => !!it.path && it.path.toLowerCase() === filePath.toLowerCase())
+    : -1;
+  const thumb = imageIdx >= 0 ? images![imageIdx] : null;
+  const openThumb = () => {
+    if (!thumb || !images) return;
+    useLightbox.getState().open(images, Math.max(0, imageIdx));
+  };
+  // 这一步涉及的图片（读图 / 截屏 / 切图输出 / 写出的图）——行内最多露 3 张，其余折叠成 +N。
+  // 后端只给路径；转 assetUrl 失败（浏览器预览）就整张不显示，不摆裂图。
+  const ownImages: LightboxItem[] = (tool.images ?? [])
+    .map((im): LightboxItem | null => {
+      const url = assetUrl(im.path);
+      if (!url) return null;
+      const parts = im.path.split(/[\\/]/).filter(Boolean);
+      const name = im.name || parts[parts.length - 1] || im.path;
+      return { path: im.path, url, name };
+    })
+    .filter((x): x is LightboxItem => x !== null);
+  const previews: LightboxItem[] = ownImages.length > 0 ? ownImages : thumb ? [thumb] : [];
+  const ownAt = (i: number) => {
+    useLightbox.getState().open(ownImages, i);
+  };
+  const SHOWN_THUMBS = 3;
   /** Clicking a filename reveals it in the OS file manager. Failures are surfaced, never
    *  swallowed: a silent no-op here reads as "the click does nothing". */
   const openInFolder = () => {
@@ -225,6 +256,56 @@ export const ToolCardView = memo(function ToolCardView({
           {repeatText && <span className="flow-row-reason">{repeatText}</span>}
           {durText && <span className="flow-row-reason"> · {durText}</span>}
         </span>
+        {previews.length > 0 && (
+          <span className="tool-thumbs">
+            {previews.slice(0, SHOWN_THUMBS).map((im, i) => (
+              <span
+                key={`${im.path ?? im.name}-${i}`}
+                className="tool-thumb"
+                role="button"
+                tabIndex={0}
+                title={t('查看大图：{name}', { name: im.name })}
+                aria-label={t('查看大图：{name}', { name: im.name })}
+                // 整行是"展开详情"的按钮，缩略图必须自己吞掉点击，否则看图会顺手把卡片掀开。
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (ownImages.length > 0) ownAt(i);
+                  else openThumb();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (ownImages.length > 0) ownAt(i);
+                  else openThumb();
+                }}
+              >
+                <img src={im.url} alt="" loading="lazy" />
+              </span>
+            ))}
+            {previews.length > SHOWN_THUMBS && (
+              <span
+                className="tool-thumb-more"
+                role="button"
+                tabIndex={0}
+                title={t('还有 {n} 张', { n: previews.length - SHOWN_THUMBS })}
+                aria-label={t('还有 {n} 张', { n: previews.length - SHOWN_THUMBS })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (ownImages.length > 0) ownAt(SHOWN_THUMBS);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (ownImages.length > 0) ownAt(SHOWN_THUMBS);
+                }}
+              >
+                +{previews.length - SHOWN_THUMBS}
+              </span>
+            )}
+          </span>
+        )}
         {fetchUrl && (
             <span
               className="tool-open-web"
@@ -256,7 +337,7 @@ export const ToolCardView = memo(function ToolCardView({
         )}
         {open && (
           <DetailWindow>
-            <ToolDetail tool={tool} />
+            <ToolDetail tool={tool} images={previews} />
           </DetailWindow>
         )}
     </div>

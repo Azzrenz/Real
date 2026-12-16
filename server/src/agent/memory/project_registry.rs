@@ -89,6 +89,16 @@ pub fn aliases_for(path: &str) -> Vec<String> {
     out
 }
 
+/// 是不是 Real 自己的**任务附件暂存目录**（`…\tasks\<id>\attachments`）。
+///
+/// 这里放的是用户上传的原件，属于运行时数据：把它当工程根，等于让 MCP/run 去改 Real 的暂存区。
+/// 用户消息里带附件时，附件上下文本身就含这个目录下的路径，是"会话工作区被污染"的首要来源。
+pub fn is_attachment_staging(path: &str) -> bool {
+    let norm = path.trim().replace('/', "\\");
+    let lower = norm.trim_end_matches('\\').to_lowercase();
+    lower.contains("\\tasks\\") && lower.ends_with("\\attachments")
+}
+
 /// 工作区值卫生：必须是**存在的目录**、非 URL 协议串、非 Real 自己的任务附件目录。
 pub fn is_usable_workspace(path: &str) -> bool {
     let p = path.trim();
@@ -99,8 +109,7 @@ pub fn is_usable_workspace(path: &str) -> bool {
     if p.as_bytes().get(1) != Some(&b':') {
         return false;
     }
-    let lower = p.replace('/', "\\").to_lowercase();
-    if lower.contains("\\tasks\\") && lower.ends_with("\\attachments") {
+    if is_attachment_staging(p) {
         return false;
     }
     std::path::Path::new(p).is_dir()

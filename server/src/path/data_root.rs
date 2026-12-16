@@ -208,6 +208,12 @@ pub fn scripts_dir() -> PathBuf {
     ensure(data_root().join("scripts"))
 }
 
+/// Agent 身份库：agents/（一个 Agent 一个目录，含 `AGENT.md`）。
+/// 明细见 `agent/persona/mod.rs`；这里只负责位置。
+pub fn agents_dir() -> PathBuf {
+    ensure(data_root().join("agents"))
+}
+
 /// 厂商档案库：providers/（**一家公司一个 JSON 文件**）。
 pub fn providers_dir() -> PathBuf {
     ensure(data_root().join("providers"))

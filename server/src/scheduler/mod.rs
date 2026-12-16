@@ -519,7 +519,7 @@ pub async fn run_job(state: AppState, job: ScheduledJob) {
     }
     // 定时任务同样按 run 记账（身份与取消令牌一致；终态事件自带 run_id）
     let run = state.open_run(&session.id);
-    match run_agent(&state, &session.id, &job.prompt, Vec::new(), run).await {
+    match run_agent(&state, &session.id, &job.prompt, Vec::new(), run, None, true).await {
         Ok(o) => {
             let summary: String = o.answer.chars().take(500).collect();
             let _ = update_run_result(&state.pool, &job.id, "ok", &summary).await;

@@ -292,6 +292,63 @@ pub fn expand_args(args: &[String], workspace: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// 外部 MCP 工具的作用域注记（只给"按工程根起实例"的 server 加）。
+///
+/// 事故背景：uifoundry 的 `edit_text` 和内置编辑器长得像，但**只作用于它自己 `--root` 那一个工程**；
+/// 工具名看不出这一点，模型就拿它去改别的盘（`D:\Clef`）→ 被拒 → 改用 `run` + python 脚本 →
+/// 连环转义事故。在描述里写明归属与作用域，让模型**选工具时就选对**，而不是撞墙后绕。
+fn annotate_scope(server: &str, scoped: bool, desc: &str) -> String {
+    if !scoped {
+        return desc.to_string();
+    }
+    format!(
+        "〔外部 MCP「{server}」提供 · 随本会话工程根切换 · 仅作用于当前工程；\
+         改其它工程请用内置 write / modify，不要用脚本绕〕\n{desc}"
+    )
+}
+
+/// MCP 服务器对外部工程报"越界"时，把话**改写成本机能执行的下一步**。
+///
+/// 这类服务器（uifoundry 等）只服务自己 `--root` 那一个工程，拒绝跨工程写入本属正常；但它们的
+/// 原文往往建议"换用 root 指向那个工程的那台 MCP 服务器（工具名带前缀）"——Real 这边并不存在
+/// 这样一台，不可执行的建议会把模型逼向 `run` + python 脚本改文件（历史事故：连环转义翻车）。
+/// 这里保留原文（当证据），追加两条真正可行的路，并打 `MCP_ROOT_SCOPE` 让编排层知道"该换工具"。
+fn enrich_scope_error(env: &mut ToolEnvelope, server: &str, tool: &str, workspace: Option<&str>) {
+    const HINTS: &[&str] = &[
+        "路径越界",
+        "越界",
+        "只能操作",
+        "不在工程根",
+        "outside the root",
+        "OUT_OF_ROOT",
+    ];
+    let msg: String = env
+        .content
+        .iter()
+        .filter_map(|c| c.text.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if msg.is_empty() || !HINTS.iter().any(|h| msg.contains(h)) {
+        return;
+    }
+    let root = workspace.unwrap_or("（本会话未绑定工程根）");
+    let text = format!(
+        "{msg}\n\n〔Real 侧判定〕工具 `{tool}` 属于外部 MCP「{server}」，只作用于工程根 {root}；\
+         跨工程改文件它一定会拒绝，原样重试没有意义，也不用找\"另一台带前缀的 MCP 服务器\"（不存在）。\n\
+         可行替代：内置 `modify`（find/replace 局部改，改前先 read 拿真实原文）或 `write`（整文件写），\
+         这两个工具不受工程根限制，任何盘符路径都能改。\n\
+         不要改用 run + python/sed 脚本绕行——多字节内容在 shell 转义里极易损坏，事故率远高于直接用 modify。"
+    );
+    env.content = vec![ContentPart::text(text)];
+    // 让调用方按新正文重算展示文本（旧缓存是拒绝原文）
+    env.render_full = None;
+    let meta = env.meta.get_or_insert_with(|| json!({}));
+    meta["error_code"] = json!("MCP_ROOT_SCOPE");
+    meta["retryable"] = json!(false);
+    meta["err_type"] = json!("scope");
+    meta["suggestion"] = json!("换工具：改用内置 modify / write（不受工程根限制）");
+}
+
 /// 复制一份配置（`McpServerConfigRef` 没有派生 Clone）
 fn clone_cfg(c: &McpServerConfigRef) -> McpServerConfigRef {
     McpServerConfigRef {
@@ -371,12 +428,20 @@ impl Registry {
 
         // MCP 工具聚合 + 冲突消解
         for client in &mcp_clients {
+            // 该 server 是否"按工程根起实例"（决定要不要在描述里标作用域）
+            let scoped = mcp_configs
+                .iter()
+                .any(|c| c.name == client.server_name && is_workspace_scoped(&c.args));
             match client.list_tools().await {
                 Ok(list) => {
                     for t in list {
                         let def = ToolDef {
                             name: t.name.clone(),
-                            description: t.description.clone().unwrap_or_default(),
+                            description: annotate_scope(
+                                &client.server_name,
+                                scoped,
+                                t.description.as_deref().unwrap_or(""),
+                            ),
                             input_schema: t.input_schema.clone(),
                             annotations: t.annotations.clone(),
                             output_schema: None,
@@ -472,13 +537,18 @@ impl Registry {
             Ok(client) => {
                 // 注册该 server 的工具（冲突消解：重名加 <server>_ 前缀，内建/域优先）
                 let list = client.list_tools().await.map_err(|e| e.to_string())?;
+                let scoped = is_workspace_scoped(&cfg.args);
                 {
                     let mut targets = self.targets.write().unwrap_or_else(|e| e.into_inner());
                     let mut tools = self.tools.write().unwrap_or_else(|e| e.into_inner());
                     for t in list {
                         let mut def = ToolDef {
                             name: t.name.clone(),
-                            description: t.description.clone().unwrap_or_default(),
+                            description: annotate_scope(
+                                &cfg.name,
+                                scoped,
+                                t.description.as_deref().unwrap_or(""),
+                            ),
                             input_schema: t.input_schema.clone(),
                             annotations: t.annotations.clone(),
                             output_schema: None,
@@ -567,8 +637,20 @@ impl Registry {
             .get(server)
             .cloned();
         let scoped = cfg.as_ref().map(|c| is_workspace_scoped(&c.args)).unwrap_or(false);
+        // 工程根卫生：空白串 / **不是目录**（幽灵路径、任务附件暂存目录）一律当"拿不到"。
+        // 这一步是最后一道闸：上游即便漏了脏值，也不许把它展开成 `--root=<脏值>`。
+        let workspace = workspace
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                let ok = std::path::Path::new(s).is_dir();
+                if !ok {
+                    tracing::warn!(server = %server, workspace = %s, "传入的工程根不是目录，已忽略");
+                }
+                ok
+            });
 
-        if let (true, Some(ws)) = (scoped, workspace.map(str::trim).filter(|s| !s.is_empty())) {
+        if let (true, Some(ws)) = (scoped, workspace) {
             let key = (server.to_string(), ws.to_string());
             // 快路径：已就绪直接借出
             if let Some(s) = self.mcp_scoped.read().await.get(&key) {
@@ -612,9 +694,18 @@ impl Registry {
             return Ok(client);
         }
 
-        // 不具备会话级配置 / 拿不到工程根 ⇒ 用默认那台（行为与改造前一致）
-        if scoped && workspace.is_none() {
-            tracing::warn!(server = %server, "cfg 声明了 ${{workspace}} 但本次没有会话工程根，回落到默认实例");
+        // 声明了 `${workspace}` 却拿不到可用工程根：**不回落**启动时那台。
+        // 那台的 `--root=` 已被整条丢掉，服务器会拿自己的安装目录当工程根
+        // （UIFoundry 的默认 ROOT 就是它自己的安装目录）—— 等于让模型去改错的地方，
+        // 报出来的"路径越界"还会把它推向 `run` + python 脚本绕行（历史事故）。
+        // 明说原因 + 给可执行的下一步，比让它拿着错根试错更省事。
+        if scoped {
+            return Err(format!(
+                "[MCP_WORKSPACE_REQUIRED] MCP server [{server}] 必须绑定工程根才能工作，\
+                 但本会话还没有可用的工程目录。下一步：① 在本轮消息里直接指明工程目录\
+                 （例如「根是 D:\\Clef」），它会以该目录为 root 重新起一台；\
+                 或 ② 改用内置 write / modify —— 这两个工具不受工程根限制，任何盘符路径都能改。"
+            ));
         }
         self.mcp_clients
             .read()
@@ -692,32 +783,38 @@ impl Registry {
             .find(|t| t.name == name)
             .map(|t| t.input_schema.clone());
         let cleaned_args = match schema {
-            Some(schema) => match crate::tools::contract::validate(&schema, &args) {
-                Ok(cleaned) => cleaned,
-                Err(e) => {
-                    // 契约：错误信封带 error_code + retryable + err_type + next_action
-                    let mut env = ToolEnvelope::error(
-                        tool_call_id,
-                        name,
-                        crate::tools::err_text(&e),
-                        start.elapsed().as_millis() as u64,
-                    );
-                    env.meta = Some(json!({
-                        "error_code": e.code,
-                        "retryable": e.retryable,
-                        "err_type": e.err_type,
-                        "suggestion": e.suggestion,
-                    }));
-                    // （信号契约 v1）：契约错误与领域错误走**同一套分类表**——
-                    let next_action = if crate::tools::contract::code_retryable_with_change(e.code) {
-                        "retry"
-                    } else {
-                        crate::tools::contract::code_next_action(e.code)
-                    };
-                    env.next_action = Some(next_action.into());
-                    return env;
+            Some(schema) => {
+                // 别名归一先行：`write` 用 path、`modify` 用 file，模型按错的那个写就会
+                // 被闸门判成"缺少必填参数"。归一是**宽容执行**，不是放宽契约。
+                let args = crate::tools::contract::lift_target_path(name, args.clone());
+                match crate::tools::contract::validate(&schema, &args) {
+                    Ok(cleaned) => cleaned,
+                    Err(e) => {
+                        // 契约：错误信封带 error_code + retryable + err_type + next_action
+                        let mut env = ToolEnvelope::error(
+                            tool_call_id,
+                            name,
+                            crate::tools::err_text(&e),
+                            start.elapsed().as_millis() as u64,
+                        );
+                        env.meta = Some(json!({
+                            "error_code": e.code,
+                            "retryable": e.retryable,
+                            "err_type": e.err_type,
+                            "suggestion": e.suggestion,
+                        }));
+                        // （信号契约 v1）：契约错误与领域错误走**同一套分类表**——
+                        let next_action =
+                            if crate::tools::contract::code_retryable_with_change(e.code) {
+                                "retry"
+                            } else {
+                                crate::tools::contract::code_next_action(e.code)
+                            };
+                        env.next_action = Some(next_action.into());
+                        return env;
+                    }
                 }
-            },
+            }
             None => args.clone(),
         };
 
@@ -728,6 +825,10 @@ impl Registry {
                     let mut run_args = cleaned_args.clone();
                     if !session_id.is_empty() {
                         run_args["__session"] = json!(session_id);
+                    }
+                    // 同理：会话工程根（外部核工具按它隔离数据，绝不许模型自己编）
+                    if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+                        run_args["__workspace"] = json!(ws);
                     }
                     let out = b.run(run_args.clone()).await?;
                     // 闸门 2：输出契约（工具契约基础层：契约严丝合缝）
@@ -801,7 +902,10 @@ impl Registry {
                     }
                     let mut env = if is_error {
                         let msg = parts.iter().filter_map(|p| p.text.clone()).collect::<Vec<_>>().join("\n");
-                        ToolEnvelope::error(tool_call_id, name, if msg.is_empty() { "工具执行失败（isError=true）".to_string() } else { msg }, 0)
+                        let mut env = ToolEnvelope::error(tool_call_id, name, if msg.is_empty() { "工具执行失败（isError=true）".to_string() } else { msg }, 0);
+                        // 跨工程"越界"是**选错工具**，不是参数错：改写成可执行的下一步（见函数注释）
+                        enrich_scope_error(&mut env, &server, name, workspace);
+                        env
                     } else {
                         let mut env = ToolEnvelope::success(tool_call_id, name, if parts.is_empty() { vec![ContentPart::text("(空结果)")] } else { parts }, 0);
                         env.meta = Some(json!({"mcp_server": server, "protocol": crate::mcp::client::PROTOCOL_VERSION}));

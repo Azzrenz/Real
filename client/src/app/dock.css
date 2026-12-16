@@ -1,56 +1,7 @@
-/* Right-dock window: a self-drawn title bar, a vertical tab rail, and a body that scrolls on its
-   own. Colours come from tokens.css only, so this window follows the theme like the main one. */
-.dock-root {
-  /* Absolute with the shadow margin baked in: --dock-pad on top / right / bottom, **none on the
-     left**. The left edge is the seam, and a shadow there would paint over the main window --
-     which is exactly the competition we are avoiding. --dock-pad must match DOCK_SHADOW_PAD in
-     src-tauri/src/lib.rs; the window is sized from that constant. */
-  position: absolute;
-  inset: var(--dock-pad) var(--dock-pad) var(--dock-pad) 0;
-  display: flex; flex-direction: column;
-  background: var(--chat-bg);
-  color: var(--text);
-  border: 1px solid var(--dock-border);
-  border-radius: var(--radius);
-  overflow: hidden;
-  /* One shadow, fitted to the main window's system shadow rather than merely "a shadow": measured
-     against a flat background that one darkens by ~12% at 4px, ~7% at 10px and is gone by ~24px,
-     which a single 30px blur with a slight downward bias reproduces. The stack of three overlapping
-     shadows this replaces was ~1.7x darker near the edge, so the dock read as the heavier panel.
-     No left-hand shadow (the clip-path below) -- that side is the seam. */
-  box-shadow: 0 1px 30px var(--dock-shadow);
-  /* A blur radius spreads in every direction, so the three shadows above still bleed ~12px past
-     the left edge and wash over the main window -- which reads as the dock "overlapping" it.
-     Clipping at x=0 trims that bleed without touching the rounding. */
-  clip-path: inset(-40px -40px -40px 0);
-}
+/* 内嵌结果区：样式见文件末尾的 .dock-panel 段。旧独立窗口的标题栏 / 阴影留边 / 四边拉伸
+   手柄已随 DockWindow 一起删除，这里不再保留那种窗口专属的规则。 */
 
-/* Resize edges. Invisible, and deliberately not confined to the panel's own edge: they run out into
-   the window's transparent shadow margin (--dock-pad), which costs nothing visually and turns a 6px
-   target into a 38px one -- a strip the pointer has to find exactly is what made the edge feel dead.
-   They anchor to the window rather than to .dock-root, because that element clips its children to
-   the visible panel and would cut the outward part off. The west grip is the seam: it is what
-   narrows the chat panel. */
-.dock-grip { position: absolute; z-index: 5; }
-.dock-grip--e { top: var(--dock-pad); bottom: var(--dock-pad); right: 0; width: calc(var(--dock-pad) + 6px); cursor: ew-resize; }
-.dock-grip--w { top: var(--dock-pad); bottom: var(--dock-pad); left: 0; width: 6px; cursor: ew-resize; }
-.dock-grip--n { top: 0; left: 0; right: 0; height: calc(var(--dock-pad) + 6px); cursor: ns-resize; }
-.dock-grip--s { bottom: 0; left: 0; right: 0; height: calc(var(--dock-pad) + 6px); cursor: ns-resize; }
-
-/* The dock's only chrome row. It replaced two rows -- a 32px title bar plus a 36px empty toolbar --
-   with this one, giving the panel 32px back above the content. Height, fill and hairline match
-   .chat-head across the seam, so the two still read as one continuous strip; the window controls
-   ride on the right-hand end of it. */
-.dock-head {
-  display: flex; align-items: center;
-  flex: none;
-  height: 36px; padding: 0 5px 0 0;
-  background: var(--chat-bg);
-  border-bottom: 1px solid var(--border);
-  user-select: none;
-}
-/* The row carries no title: it exists to be dragged and to hold the window buttons. */
-.dock-head-drag { flex: 1 1 auto; align-self: stretch; min-width: 0; }
+/* 内嵌结果区标题栏里的按钮组；与旧独立窗口共用同一套 24×24 图标按钮规范。 */
 .dock-head-actions { display: inline-flex; align-items: center; gap: 1px; }
 
 .dock-head-btn {
@@ -742,3 +693,298 @@
   word-break: break-all;
 }
 .acard-meta { font-size: var(--fs-micro); color: var(--faint); }
+
+/* ── 内嵌结果区（主界面的 flex 兄弟，不再独立建窗） ───────────────────── */
+.dock-panel {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex; flex-direction: column;
+  height: 100%; min-height: 0;
+  background: var(--chat-bg);
+  color: var(--text);
+  border-left: 1px solid var(--border-strong);
+  z-index: 10;
+}
+.dock-seam {
+  position: absolute; left: -4px; top: 0; bottom: 0;
+  width: 8px; z-index: 20;
+  cursor: col-resize;
+}
+.dock-seam:hover, .dock-seam:active { background: var(--real-soft); }
+.dock-panel-head {
+  flex: none;
+  height: 36px;
+  display: flex; align-items: center;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.dock-panel-title { flex: 1 1 auto; font-size: var(--fs-sm); color: var(--muted); }
+.result-summary {
+  display: flex; flex-wrap: wrap; gap: 4px 12px;
+  padding: 8px 12px;
+  font-size: var(--fs-micro); color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.result-status { color: var(--muted); }
+.result-status[data-status='completed'] { color: var(--ok); }
+.result-status[data-status='running'] { color: var(--real); }
+.result-status[data-status='error'],
+.result-status[data-status='cancelled'],
+.result-status[data-status='interrupted'] { color: var(--danger); }
+.result-scope {
+  display: inline-flex; gap: 2px;
+  margin: 10px 12px 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  align-self: flex-start;
+}
+.result-scope button {
+  border: none; border-radius: calc(var(--radius) - 3px);
+  background: transparent; color: var(--muted);
+  padding: 4px 10px; font-size: var(--fs-micro);
+  cursor: pointer;
+}
+.result-scope button:hover { background: var(--hover-soft); color: var(--text); }
+.result-scope button.on { background: var(--real-soft); color: var(--text); }
+
+/* ── 内置浏览器（结果区「网页」页） ───────────────────────────────────── */
+.wb-root { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.wb-tabs {
+  flex: none;
+  display: flex; align-items: stretch; gap: 3px;
+  padding: 0 6px;
+  height: 30px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wb-tabs::-webkit-scrollbar { display: none; }
+.wb-tab {
+  display: inline-flex; align-items: center; gap: 2px;
+  max-width: 180px; min-width: 72px;
+  padding: 0 4px 0 8px;
+  border-radius: 6px 6px 0 0;
+  color: var(--muted);
+  font-size: var(--fs-micro);
+}
+.wb-tab:hover { background: var(--hover-soft); color: var(--text); }
+.wb-tab.on { background: var(--real-soft); color: var(--text); }
+.wb-tab-name {
+  flex: 1 1 auto; min-width: 0;
+  border: none; background: transparent; color: inherit;
+  font: inherit; text-align: left;
+  padding: 6px 0;
+  cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wb-tab-x {
+  flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px;
+  border: none; border-radius: 4px;
+  background: transparent; color: inherit;
+  cursor: pointer;
+}
+.wb-tab-x:hover { background: var(--hover); color: var(--text); }
+.wb-new {
+  flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; align-self: center; height: 22px;
+  border: none; border-radius: 5px;
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+}
+.wb-new:hover { background: var(--hover-soft); color: var(--text); }
+.wb-bar {
+  flex: none;
+  display: flex; align-items: center; gap: 3px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.wb-act {
+  flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px;
+  border: none; border-radius: 5px;
+  background: transparent; color: var(--faint);
+  cursor: pointer;
+}
+.wb-act:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.wb-act:disabled { opacity: 0.3; cursor: default; }
+.wb-flip { transform: scaleX(-1); }
+.wb-addr {
+  flex: 1 1 auto; min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-micro);
+  font-family: var(--font-mono, monospace);
+}
+.wb-addr:focus { outline: none; border-color: var(--real-border); }
+.wb-go {
+  flex: none;
+  height: 26px; padding: 0 10px;
+  border: none; border-radius: 6px;
+  background: var(--real-soft); color: var(--text);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+.wb-go:hover { background: var(--real-border); }
+.wb-frame {
+  flex: 1 1 auto;
+  width: 100%; min-height: 0;
+  border: none;
+  background: #fff;
+}
+.wb-empty { padding: 16px 12px; }
+.wb-suggest {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+
+/* ── 项目页：项目进度卡（交接班）────────────────────────────────────────────
+   三段可编辑 + 一段只读。输入框跟着面板宽度走，长句子换行而不是横向溢出；
+   保存按钮只在真有改动时可用（免得用户以为"点了没反应"）。 */
+.cog-panel { padding-bottom: 32px; }
+.cog-path {
+  margin: 2px 0 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cog-field { display: block; margin-bottom: 10px; }
+.cog-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+}
+.cog-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.cog-input:focus { outline: none; border-color: var(--real-border); }
+.cog-input::placeholder { color: var(--faint); }
+.cog-actions { display: flex; align-items: center; gap: 8px; margin: 2px 0 14px; }
+.cog-hint { font-size: var(--fs-micro); color: var(--real-bright); }
+.cog-recent {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.cog-recent-text { min-width: 0; word-break: break-word; }
+.cog-mini {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px; height: 20px;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.cog-mini:hover { color: var(--text); background: var(--panel); }
+
+/* 过期提醒：只在真有条目引用的文件变了时出现，颜色克制——它是提示，不是错误。 */
+.cog-stale {
+  margin: 0 0 12px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--real-border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--real) 6%, transparent);
+}
+.cog-stale-head { font-size: var(--fs-micro); color: var(--real-bright); margin-bottom: 5px; }
+.cog-stale-list { margin: 0 0 6px; padding: 0; list-style: none; }
+.cog-stale-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.cog-stale-text { min-width: 0; flex: 1; word-break: break-word; }
+.cog-stale-path {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--fs-micro);
+  color: var(--faint);
+}
+.cog-rebase {
+  padding: 2px 8px;
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.cog-rebase:hover { color: var(--text); border-color: var(--border-strong); }
+
+/* 结果区「待办」页：模型写的本次任务清单，用户也能勾 */
+.todo-summary { margin: 4px 0 10px; font-size: var(--fs-micro); color: var(--text-2); }
+.todo-list { list-style: none; margin: 0; padding: 0; }
+.todo-item { display: flex; align-items: baseline; gap: 7px; padding: 4px 2px; font-size: 12px; color: var(--text-2); }
+.todo-item.done .todo-text { text-decoration: line-through; color: var(--faint); }
+.todo-item.doing .todo-text { color: var(--text); font-weight: 600; }
+.todo-check {
+  flex: none; width: 16px; height: 16px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-strong); border-radius: 4px;
+  background: transparent; color: var(--real-bright); cursor: pointer;
+  transform: translateY(2px);
+}
+.todo-item.done .todo-check { border-color: var(--real-border); background: var(--real-soft); }
+.todo-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--real-bright); }
+.todo-text { min-width: 0; word-break: break-word; }
+.todo-badge { margin-left: auto; flex: none; font-size: var(--fs-micro); color: var(--real-bright); }
+
+.exp-panel { margin: 14px 0; }
+.exp-row { display: flex; align-items: center; gap: 5px; padding: 3px 0; font-size: 12px; color: var(--text-2); }
+.exp-mark { color: var(--faint); flex: none; }
+.exp-text { min-width: 0; flex: 1; word-break: break-word; }
+.exp-hits { flex: none; font-size: var(--fs-micro); color: var(--faint); }
+.exp-add { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+
+/* 文件页签横滚：箭头只在对应方向真有溢出时出现，拖拽/滚轮都可横移 */
+.dock-tab-scroll {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 26px; padding: 0; margin: 0 2px;
+  color: var(--muted); background: var(--panel-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer;
+}
+.dock-tab-scroll:hover { color: var(--text); border-color: var(--border-strong); }
+.dock-scroll-left { transform: rotate(180deg); }
+.dock-tabs { cursor: grab; }
+.dock-tabs:active { cursor: grabbing; }
+.dock-tabs .dock-file-tab { user-select: none; }

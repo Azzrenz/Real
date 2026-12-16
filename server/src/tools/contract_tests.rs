@@ -6,6 +6,49 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// 目标路径字段的别名归一：`write` 用 path、`modify` 用 file —— 两个名字指向同一件事，
+    /// 模型混用时必须能跑通，而不是报 `[MISSING_PARAM] 缺少必填参数: file`。
+    #[test]
+    fn lift_target_path_maps_the_two_tool_spellings() {
+        // ① modify 收到 write 的写法（path）→ 提到 file
+        let a = lift_target_path(
+            "modify",
+            json!({"path": "D:/x.rs", "change_spec": {"find": "a", "replace": "b"}}),
+        );
+        assert_eq!(a["file"], "D:/x.rs", "modify 应接受 path: {a}");
+        assert_eq!(a["path"], "D:/x.rs", "别名原样保留，不改动调用方参数");
+
+        // ② write 收到 modify 的写法（file）→ 提到 path
+        let b = lift_target_path("write", json!({"file": "D:/x.rs", "content": "x"}));
+        assert_eq!(b["path"], "D:/x.rs", "write 应接受 file: {b}");
+
+        // ③ 路径塞进 change_spec.file 的写法
+        let c = lift_target_path(
+            "modify",
+            json!({"change_spec": {"file": "D:/y.rs", "find": "a", "replace": "b"}}),
+        );
+        assert_eq!(c["file"], "D:/y.rs", "change_spec.file 应被提到顶层: {c}");
+
+        // ④ 已有目标字段 → 绝不覆盖（别名归一不是改写语义）
+        let d = lift_target_path("modify", json!({"file": "D:/keep.rs", "path": "D:/other.rs"}));
+        assert_eq!(d["file"], "D:/keep.rs", "已有 file 不得被 path 覆盖: {d}");
+
+        // ⑤ 非文件类工具不受影响（read 用 paths、run 用 command）
+        let e = lift_target_path("run", json!({"command": "ls", "path": "D:/x"}));
+        assert!(e.get("file").is_none(), "run 不该被归一: {e}");
+        let f = lift_target_path("read", json!({"paths": ["D:/x"]}));
+        assert!(f.get("file").is_none(), "read 不该被归一: {f}");
+    }
+
+    /// 空白路径不算"已填"——否则归一会被一个空字符串骗过去。
+    #[test]
+    fn lift_target_path_ignores_blank_values() {
+        let a = lift_target_path("modify", json!({"file": "   ", "path": "D:/real.rs"}));
+        assert_eq!(a["file"], "D:/real.rs", "空白 file 应让位给真路径: {a}");
+        let b = lift_target_path("modify", json!({"file": "", "path": ""}));
+        assert_eq!(b["file"], "", "两边都空则保持不变（交给闸门报缺参）: {b}");
+    }
+
     /// （信号契约 v1 定稿·§五）：错误码分类表——每个码必须有明确归属
     #[test]
     fn error_code_classification_is_complete() {

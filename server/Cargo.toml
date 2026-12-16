@@ -25,6 +25,8 @@ async-trait = "0.1"
 # 序列化
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 界面选中的本地技能包要送到本机服务端预审（base64 只是搬运编码，不是新安装来源）
+base64 = "0.22"
 
 # 数据库（SQLite）
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
@@ -57,7 +59,6 @@ thiserror = "2"
 zip = "2"
 quick-xml = "0.36"
 lopdf = "0.33"
-filetime = "0.2"
 
 # 可观测性
 tracing = "0.1"
@@ -70,6 +71,12 @@ regex = "1.13.1"
 # 编码（2026-08-26：cmd 在中文 Windows 输出 GBK，需转 UTF-8 供模型读失败原文）
 encoding_rs = "0.8"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+
+[dev-dependencies]
+# 仅测试使用（src/mcp/spill_tests.rs 里把目录 mtime 拨到过去）。
+# 放在 [dependencies] 会被 cargo 1.100 的 unused_dependencies 判为未使用：
+# 那处代码在 #[cfg(test)] 里，cargo build 不编译测试模块，看不见这次调用。
+filetime = "0.2"
 
 [profile.dev]
 opt-level = 1

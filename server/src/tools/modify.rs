@@ -186,6 +186,7 @@ fn extract_line_range(desc: &str) -> Option<(usize, usize)> {
 }
 
 /// 共享编译器：change_spec → (具体工具名, 工具参数)。
+/// `mode` 必须由调用方**显式声明**（缺省 block 是既定契约）；定位字段不代替模式声明。
 pub fn compile_change_spec(file: &str, cs: &Value) -> Result<(String, Value), String> {
     let mode = cs
         .get("mode")
@@ -269,7 +270,9 @@ pub fn compile_change_spec(file: &str, cs: &Value) -> Result<(String, Value), St
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "未提供（change_spec 里没有 line 键）".into());
                 format!(
-                    "modify mode=line 需要 line（目标行号，整数）+ replace（新行内容）；old 省略后端自动取该行原文。当前收到 line = {got}"
+                    "[MODIFY_PARAM_UNFILLED] modify 行替换需要 line（从 1 开始的整数）+ replace（新行内容）；\
+                     old 省略后端自动取该行原文。当前收到 line = {got}。\
+                     正确姿势：{{\"file\":\"…\",\"change_spec\":{{\"mode\":\"line\",\"line\":349,\"replace\":\"新的这一行\"}}}}"
                 )
             })?;
             Ok((
@@ -284,7 +287,14 @@ pub fn compile_change_spec(file: &str, cs: &Value) -> Result<(String, Value), St
         _ => {
             // block（默认）：find + replace，全文唯一匹配
             let find = cs.get("find").and_then(|v| v.as_str())
-                .ok_or_else(|| "modify block 模式需要 find（要替换的文本片段）+ replace（替换后的内容）；或改 mode=line（行号替换）".to_string())?;
+                .ok_or_else(|| {
+                    "[MODIFY_PARAM_UNFILLED] 当前按默认的 block（片段替换）执行，需要 `find`（来自 read 的真实原文）+ `replace`；\
+                     这是参数没填全，不是文件问题，补齐后直接重试，不要问用户、不要改用 run+python 脚本。\n\
+                     ① 想按行号改 → **必须显式写 mode**：\
+                     {{\"file\":\"…\",\"change_spec\":{{\"mode\":\"line\",\"line\":349,\"replace\":\"新的这一行\"}}}}\n\
+                     ② 改一段 → {{\"file\":\"…\",\"change_spec\":{{\"find\":\"原文片段\",\"replace\":\"新片段\"}}}}"
+                        .to_string()
+                })?;
             // 追加正道：insert_after = 在 find 匹配原文之后插入的内容（模型表达"追加"的一等字段；
             let insert_after = cs.get("insert_after").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             let replace_owned;
@@ -367,7 +377,8 @@ pub fn nearest_actual(content: &str, replace: &str) -> Option<String> {
 }
 
 /// 从**编译后**的工具参数反推"校验用的 change_spec"。
-fn verify_spec_from(tool_args: &Value) -> Value {
+/// `mode` 必须与编译器一致，否则 line 模式会打出 block 的校验话术（历史 bug）。
+fn verify_spec_from(tool_args: &Value, mode: &str) -> Value {
     let mut m = serde_json::Map::new();
     match tool_args
         .get("replacements")
@@ -375,8 +386,15 @@ fn verify_spec_from(tool_args: &Value) -> Value {
         .and_then(|a| a.first())
     {
         Some(rep) => {
+            m.insert(
+                "mode".to_string(),
+                Value::String(if mode == "write" { "write" } else { mode }.into()),
+            );
             if let Some(f) = rep.get("find") {
                 m.insert("find".to_string(), f.clone());
+            }
+            if let Some(l) = rep.get("line") {
+                m.insert("line".to_string(), l.clone());
             }
             // block 模式用 replace、line 模式用 new —— 都落到 replace（verify 只认它）
             if let Some(rp) = rep.get("replace").or_else(|| rep.get("new")) {
@@ -431,13 +449,40 @@ async fn verify_applied(file: &str, cs: &Value) -> Value {
         } else {
             nearest_actual(&content, &replace)
         };
+        // 行替换：没有 find 概念，别再输出 `find_gone` / "find 已消失" 这种自相矛盾的回执。
+        if mode == "line" || mode == "single" {
+            let line = cs.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+            let note = if matched {
+                format!("第 {line} 行已写入新内容（读回校验通过）")
+            } else {
+                "行替换读回校验未通过：新内容未出现在文件中".to_string()
+            };
+            return json!({
+                "mode": "line",
+                "line": line,
+                "verified": matched,
+                "new_line_present": replace_count >= 1,
+                "actual": actual,
+                "note": note,
+            });
+        }
+        // 追加型（replace 含 find）本来就该保留 find，不能宣称"find 已消失"。
+        let append_style = !find.is_empty() && replace.contains(find);
+        let note = if !matched {
+            "内容校验未通过（见 find_gone/replace_present）".to_string()
+        } else if append_style {
+            "追加生效：find 原文保留、replace 已出现".to_string()
+        } else {
+            "find 已消失、replace 已出现".to_string()
+        };
         json!({
             "mode": mode,
             "verified": matched,
             "find_gone": find_count == 0,
             "replace_present": replace_count >= 1,
+            "append_style": append_style,
             "actual": actual,
-            "note": if matched { "find 已消失、replace 已出现" } else { "内容校验未通过（见 find_gone/replace_present）" },
+            "note": note,
         })
     }
 }
@@ -462,12 +507,27 @@ impl BuiltinTool for ModifyTool {
                 "file":{"type":"string","description":"文件绝对路径（可用 #En 引用前序 read/find_files 结果）"},
                 "change_spec":{"type":"object","properties":{
                     "description":{"type":"string","description":"[可选] 意图描述（说明想改成什么，便于理解；**不能替代定位**——模型义务见 find/line/replace）"},
-                    "mode":{"type":"string","enum":["block","line","write"],"default":"block","description":"[自动] 默认 block；block=find/replace 结构化改写 / line=行号替换 / write=整文件覆写"},
+                    "mode":{"type":"string","enum":["block","line","write"],"default":"block","description":"[按行改必填] 不写一律按 block（片段替换）执行；按行号改必须显式写 \"line\"；write=整文件覆写"},
                     "find":{"type":"string","description":"[必须]（block 模式）要被替换的原文片段（可多行，全文唯一匹配；**必须来自 read 真实内容**，严禁编造）"},
                     "replace":{"description":"[必须·永不可省/null/占位——可省略的只有 line 模式的 old] 替换后的内容（block=新片段 / line=新行 / write=新全文；**必须与 find 不同**）。多行文本换行写 \\n；转义反复失败改用 write 整文件覆写"},
                     "insert_after":{"type":"string","description":"[可选·追加正道] 在 find 匹配的原文**之后插入**此内容（find+insert_after 自动合并为 replace）——追加/新增场景用这个，不要把 replace 留空或写 null"},
-                    "line":{"type":"integer","minimum":1,"description":"[必须]（line 模式）目标行号（从 1 开始；old 由后端自动取该行原文）"}
-                },"required":[],"additionalProperties":true}
+                    "line":{"type":"integer","minimum":1,"description":"[必须]（line 模式）目标行号（从 1 开始；old 由后端自动取该行原文）——行替换还必须显式写 mode=line"}
+                },"required":[],"additionalProperties":true,
+                // 条件必填（契约边界下沉到 schema，不再只靠运行时兜底）：
+                // 「你要干什么」至少说清一件 —— find（块替换）/ line（按行）/ mode（write 整文件）
+                // / description（只给意图，后端 locate_intent_target 自动定位后回灌原文）。
+                // ⚠️ description 这一支**不能少**：引擎保留着"意图自动定位"兜底（见 run() 里的
+                // `locate_intent_target`），少写这支会把那条兜底在 schema 层直接拦死。
+                // 刻意**只约束"有没有说清"，不约束 replace**：replace 的判据更细（null / 空串 /
+                // 纯空白都算没填实，且允许 content/new/text 等别名），那件事由运行时闸门管；
+                // 在 schema 写死会把别名与 insert_after 用法一并拦死，等于用 schema 制造误伤。
+                "anyOf":[
+                    {"required":["find"]},
+                    {"required":["line"]},
+                    {"required":["mode"]},
+                    {"required":["description"]}
+                ]
+                }
             },
             "required":["file","change_spec"],
             "additionalProperties":true
@@ -499,6 +559,9 @@ impl BuiltinTool for ModifyTool {
     }
 
     async fn run(&self, raw_args: Value) -> Result<String, String> {
+        // 别名归一（`path` → `file`、`change_spec.file` → `file`）：模型刚用过 write
+        // 再调 modify 时沿用的是 `path`，那是命名不一致，不是它漏写。
+        let raw_args = crate::tools::contract::lift_target_path("modify", raw_args);
         let args = validate(&self.input_schema(), &raw_args)
             .map_err(|e| crate::tools::contract::err_text(&e))?;
         let file_raw = args["file"].as_str().unwrap();
@@ -548,7 +611,28 @@ impl BuiltinTool for ModifyTool {
                 .and_then(|v| v.as_str())
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
-            if replace_probe.trim().is_empty() && !has_after {
+            // 只有"意图"、一个定位都没给 ⇒ **交给 compile_change_spec 的意图引导**，
+            // 不要在这里报"补齐 replace"。模型此时缺的不是意愿，是**原文片段**：
+            // 意图分支会把目标位置的真实内容回灌给它（locate_intent_target），
+            // 模型照抄就能拼出 find —— 比一句"你忘了 replace"少一整轮。
+            // 有 find / 有 line / 只有 replace 的三种形状照旧走下面的"没填实"闸门。
+            let no_locator = cs
+                .get("find")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+                && cs.get("line").is_none()
+                && cs
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .map(|m| !matches!(m.to_lowercase().as_str(), "line" | "single" | "write"))
+                    .unwrap_or(true);
+            let has_desc = cs
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if replace_probe.trim().is_empty() && !has_after && !(no_locator && has_desc) {
                 let got = if !raw_replace_present {
                     "change_spec 里**没有 replace 键**"
                 } else if replace_is_null {
@@ -573,13 +657,26 @@ impl BuiltinTool for ModifyTool {
                 if preview.trim().is_empty() {
                     return Err(e);
                 }
-                return Err(crate::tools::contract::err_text(
-                    &crate::tools::contract::ToolError::with_file_preview(&e, &file, &preview, 1500),
-                ));
+                // 参数类错误属于"模型自己补齐就能重试"，别被通用预览码盖成 ask_user。
+                // （历史：line+replace 缺 mode 的报错被判 next_action=ask_user，打断长任务）
+                let inner = crate::tools::contract::inner_code(&e).unwrap_or_default();
+                let wrapped = if inner == "MODIFY_PARAM_UNFILLED" {
+                    crate::tools::contract::ToolError::with_file_preview_as(
+                        "MODIFY_PARAM_UNFILLED", &e, &file, &preview, 1500,
+                    )
+                } else {
+                    crate::tools::contract::ToolError::with_file_preview(&e, &file, &preview, 1500)
+                };
+                return Err(crate::tools::contract::err_text(&wrapped));
             }
         };
         // 校验用的 spec 要在这里先算好：`tool_args` 随后会被 move 进执行调用。
-        let verify_cs = verify_spec_from(&tool_args);
+        let mode = cs
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("block")
+            .to_lowercase();
+        let verify_cs = verify_spec_from(&tool_args, &mode);
         // 转发人工确认令牌（executor 在敏感写入确认后签发）给底层 edit/write，使其凭 token 放行。
         if let Some(tok) = raw_args
             .get("__real_self_edit_token")
@@ -606,12 +703,42 @@ impl BuiltinTool for ModifyTool {
                     .unwrap_or_default();
                 // ── 内层码透传：三类错因各自带着自己的码出去 ──────────────
                 let inner = crate::tools::contract::inner_code(&e);
+                // ── 内层码 → 外层码（**逐条登记，不做子串猜测**）──────────────
+                // 为什么不能一律拍成 MODIFY_EXEC_FAILED：那个码在契约表里落到
+                // `_ => ask_user`，于是"模型自己改一下就能过"的错（EMPTY_REPLACEMENT、
+                // REPLACEMENT_LOSES_FILE…）被翻译成"去问用户"——这是编辑体感差的隐藏来源，
+                // 也是历史上被记成 MODIFY_EXEC_FAILED 的那批（中性桶，看着像素"执行失败"，
+                // 其实只是"没归类"）。精确码一律**原样透传**，各自在 contract 表里
+                // 带着自己的 next_action / retryable。
                 let out_code: &'static str = match inner.as_deref() {
+                    // 同码异义：这两个内层码在 read 语境里是别的事，必须换名以免误判
                     Some("NOT_FOUND") => "MODIFY_PATH_NOT_FOUND",
                     Some("FIND_NOT_FOUND") => "MODIFY_ANCHOR_NOT_FOUND",
                     Some("FIND_AMBIGUOUS") => "MODIFY_ANCHOR_AMBIGUOUS",
                     Some("EDIT_NEEDS_READ") => "EDIT_NEEDS_READ",
-                    // 没解出内层码时**不猜**：落到一个中性码，别冒充任何一类
+                    // ── 锚点/参数类：模型重读后自己就能修好 ──
+                    Some("EMPTY_REPLACEMENT") => "EMPTY_REPLACEMENT",
+                    Some("OLD_TEXT_MISMATCH") => "OLD_TEXT_MISMATCH",
+                    Some("LINE_NOT_FOUND") => "LINE_NOT_FOUND",
+                    Some("EDIT_CONFLICT") => "EDIT_CONFLICT",
+                    Some("MULTI_LINE_REPLACE_SINGLE") => "MULTI_LINE_REPLACE_SINGLE",
+                    Some("REPLACEMENT_REQUIRED") => "REPLACEMENT_REQUIRED",
+                    Some("REPLACEMENTS_REQUIRED") => "REPLACEMENTS_REQUIRED",
+                    Some("REPLACEMENT_LOSES_FILE") => "REPLACEMENT_LOSES_FILE",
+                    // ── 写入后校验类：先核实现状再继续 ──
+                    Some("POST_EDIT_INVALID") => "POST_EDIT_INVALID",
+                    Some("POST_EDIT_VERIFY_READ_FAILED") => "POST_EDIT_VERIFY_READ_FAILED",
+                    Some("WRITE_VERIFY_FAILED") => "WRITE_VERIFY_FAILED",
+                    Some("WRITE_VERIFY_READ_FAILED") => "WRITE_VERIFY_READ_FAILED",
+                    Some("SYNTAX_ERROR") => "SYNTAX_ERROR",
+                    // ── 环境/权限类 ──
+                    Some("BACKUP_FAILED") => "BACKUP_FAILED",
+                    Some("READ_FAILED") => "READ_FAILED",
+                    Some("PERMISSION_DENIED") => "PERMISSION_DENIED",
+                    Some("SENSITIVE_FILE") => "SENSITIVE_FILE",
+                    Some("WRITE_REQUIRES_CONFIRM") => "WRITE_REQUIRES_CONFIRM",
+                    Some("PARENT_NOT_FOUND") => "PARENT_NOT_FOUND",
+                    // 真·未登记的内层码：**不猜**，落到中性码，别冒充任何一类
                     _ => "MODIFY_EXEC_FAILED",
                 };
                 let preview: String = content.chars().take(2000).collect();
@@ -631,11 +758,6 @@ impl BuiltinTool for ModifyTool {
         // 读回验证（编译器最后一步）：**用编译后的 find/replace**，与执行共用同一真值源
         let verified = verify_applied(&file, &verify_cs).await;
         // ===== 失败一次就回来=====
-        let mode = cs
-            .get("mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("block")
-            .to_lowercase();
         if changed == 0 && mode == "block" {
             let head = tokio::fs::read_to_string(&file)
                 .await

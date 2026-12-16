@@ -1,2 +1,2 @@
 
-export { DockWindow } from '../DockWindow';
+export { DockPanel } from './DockPanel';

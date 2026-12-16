@@ -4,7 +4,12 @@ import { Icon } from '../../../shared/ui/icons';
 import { fmtTime, groupSessions } from '../lib/sessionList';
 import { useIsMobile } from '../../../shared/lib/viewport';
 import { useChatStore } from '../../chat/store/chatStore';
+import { AgentBar } from '../../agents/components/AgentBar';
 import { useT } from '../../../shared/i18n';
+import { http } from '../../../services/http';
+import { useSessionStore } from '../store/sessionStore';
+import { useToastStore } from '../../../shared/store/toastStore';
+import { useSettings } from '../../settings/store/settingsStore';
 
 interface Props {
   sessions: Session[];
@@ -86,6 +91,18 @@ export function SessionSidebar({
     onDelete(id);
   };
 
+  // 会话级记忆共享：覆盖设置面板里的全局默认（右键某个会话选「共享 / 不共享 / 跟随全局」）。
+  const globalScope = useSettings((st) => st.memoryScope);
+  const setScope = async (id: string, mode: '' | 'shared' | 'session') => {
+    setMenu(null);
+    try {
+      await http.post(`/api/sessions/${encodeURIComponent(id)}/memory_scope`, { mode });
+      await useSessionStore.getState().fetchSessions();
+    } catch (e) {
+      useToastStore.getState().show((e as Error).message, 'error');
+    }
+  };
+
   return (
     <aside className="sidebar">
       <div className="sidebar-new">
@@ -94,6 +111,10 @@ export function SessionSidebar({
           <span>{t('新建任务')}</span>
         </button>
       </div>
+
+      {/* 身份条：这个任务是谁在干 / 下一个任务用谁。放在任务列表之上——
+          它管的是"谁来做"，而列表管的是"做什么"，语义上先用谁后做什么。 */}
+      <AgentBar />
 
       <div className="sidebar-list">
         {groups.map((g) => (
@@ -198,6 +219,24 @@ export function SessionSidebar({
           >
             <Icon name="pencil" size={15} /> {t('重命名')}
           </li>
+          {(() => {
+            const sc = sessions.find((x) => x.id === menu.id)?.memory_scope ?? '';
+            const mark = (on: boolean) => (on ? <Icon name="check" size={15} /> : <span style={{ width: 15, display: 'inline-block' }} />);
+            return (
+              <>
+                <li className="ctx-item" onClick={() => void setScope(menu.id, 'shared')}>
+                  {mark(sc === 'shared')} {t('共享记忆（用项目的长期记忆）')}
+                </li>
+                <li className="ctx-item" onClick={() => void setScope(menu.id, 'session')}>
+                  {mark(sc === 'session')} {t('不共享（仅本会话可见）')}
+                </li>
+                <li className="ctx-item" onClick={() => void setScope(menu.id, '')}>
+                  {mark(sc === '')} {t('跟随全局设置（{v}）', { v: globalScope === 'session' ? t('不共享') : t('共享') })}
+                </li>
+                <li className="ctx-sep" aria-hidden />
+              </>
+            );
+          })()}
           <li
             className="ctx-item danger"
             onClick={() => doDelete(menu.id)}

@@ -7,7 +7,19 @@ use crate::error::AppResult;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// 工具层用的**只读句柄**：`BuiltinTool::run` 没有 pool 参数，
+/// 而设计记忆这类"外核"工具要查库。启动后由 main 注入一次，全程只读借用。
+static GLOBAL_POOL: OnceLock<SqlitePool> = OnceLock::new();
+
+pub fn set_global_pool(pool: &SqlitePool) {
+    let _ = GLOBAL_POOL.set(pool.clone());
+}
+
+pub fn global_pool() -> Option<&'static SqlitePool> {
+    GLOBAL_POOL.get()
+}
 
 pub async fn init_pool(cfg: &Arc<Config>) -> AppResult<SqlitePool> {
     let opts = SqliteConnectOptions::from_str(&cfg.database_url)

@@ -1,0 +1,4 @@
+/* 文件右键菜单：底子复用全局 .ctx-menu / .ctx-item，只加一点宽度与图标对齐。 */
+.ctx-menu.file-menu { min-width: 176px; }
+.file-menu .ctx-item svg { flex: none; color: var(--muted); }
+.file-menu .ctx-item:hover svg { color: var(--text); }

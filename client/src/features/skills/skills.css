@@ -1,0 +1,216 @@
+/* 技能面板：沿用侧栏那套"不用分隔线、靠灰阶分层"的语言。 */
+
+.sk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-3) var(--sp-5);
+  overflow-y: auto;
+  height: 100%;
+}
+
+.sk-sec { display: flex; flex-direction: column; gap: 2px; }
+
+.sk-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-title);
+  color: var(--text);
+  padding: 0 2px var(--sp-2);
+}
+.sk-count,
+.sk-src {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-regular);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-empty {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  color: var(--muted);
+  padding: var(--sp-2) 2px var(--sp-3);
+}
+
+.sk-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: 7px 8px;
+  border-radius: 8px;
+}
+.sk-row:hover { background: var(--real-softer); }
+.sk-row.off .sk-name,
+.sk-row.off .sk-desc { color: var(--faint); }
+
+.sk-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sk-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.sk-name {
+  font-size: var(--fs-sm);
+  letter-spacing: var(--ls-title);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sk-ver {
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  margin-left: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.sk-tag {
+  font-size: var(--fs-micro);
+  color: var(--muted);
+  background: var(--panel-2);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.sk-desc {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-dense);
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sk-perm {
+  font-size: var(--fs-micro);
+  color: var(--faint);
+  line-height: var(--lh-dense);
+}
+
+/* 开关：一个 28×16 的轨道 + 圆点，靠色块与位置说话，不写 ON/OFF */
+.sk-switch {
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  border: none;
+  background: var(--panel-2);
+  position: relative;
+  cursor: pointer;
+  transition: background var(--t-fast) ease;
+  margin-top: 2px;
+}
+.sk-switch.on { background: var(--real); }
+.sk-switch-dot {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  transition: transform var(--t-fast) ease;
+}
+.sk-switch.on .sk-switch-dot { transform: translateX(12px); }
+
+.sk-btn {
+  flex: none;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.sk-btn:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); }
+.sk-btn:disabled { opacity: 0.5; cursor: default; }
+.sk-btn.primary { background: var(--btn-primary-bg); color: var(--btn-primary-text); border-color: transparent; }
+
+.sk-installed { flex: none; font-size: var(--fs-micro); color: var(--faint); margin-top: 3px; }
+
+/* 安装确认：权限先摊开再问 */
+/* 全屏遮罩：面板也挂在紧凑的工作台卡片里，absolute 会把确认框裁在卡片内 */
+.sk-confirm {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.28);
+  z-index: 60;
+}
+.sk-confirm-box {
+  width: min(360px, 92%);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.sk-confirm-title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-title);
+  color: var(--text);
+}
+.sk-confirm-label { font-size: var(--fs-micro); color: var(--faint); }
+.sk-confirm-perm {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-copy);
+  color: var(--text);
+  background: var(--panel);
+  border-radius: 8px;
+  padding: var(--sp-2) var(--sp-3);
+}
+.sk-confirm-note { font-size: var(--fs-micro); line-height: var(--lh-copy); color: var(--muted); }
+.sk-confirm-sha { font-size: var(--fs-micro); color: var(--faint); font-variant-numeric: tabular-nums; }
+.sk-confirm-foot { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-1); }
+
+/* 空索引时给出可复制的绝对路径 */
+.sk-empty-label { font-size: var(--fs-micro); color: var(--faint); margin-top: var(--sp-2); }
+.sk-path {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 4px 6px;
+  word-break: break-all;
+}
+
+/* 工作台里的紧凑版：不再自己滚动（外层卡片会滚），间距收一档 */
+.sk.compact { height: auto; overflow: visible; padding: 0; gap: var(--sp-3); }
+.sk.compact .sk-row { padding: 6px 4px; }
+
+/* 冷启动也要有路可走：新建 / 导入放在两个列表之前，不藏在某个任务页里 */
+.sk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px var(--sp-3);
+}
+.sk-actions-hint {
+  flex-basis: 100%;
+  font-size: var(--fs-micro);
+  line-height: var(--lh-dense);
+  color: var(--faint);
+}
+.sk.compact .sk-actions-hint { display: none; }

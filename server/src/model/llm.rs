@@ -107,8 +107,10 @@ impl RealLlm {
     pub fn new(settings: SettingsRef) -> Self {
         Self {
             http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(180))
-                // 连接超时收紧：DeepSeek 不可达时快速失败，避免编排傻等（坑位 A10 补充）
+                // 不设总超时：流式回答 + 长思考经常超过 3 分钟，之前 `timeout(180s)` 会在
+                // 推理刚输出一截后把连接掐断，表现为 "SSE 读取失败: error decoding response
+                // body"，长回合反复重试仍失败（2026-12-15 用户多次遇到「总是不完成」的根因）。
+                // 只保留连接超时：不可达时快速失败；上游卡死由用户取消/回合停顿保护兜底。
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .build()
                 .expect("构建 HTTP client 失败"),

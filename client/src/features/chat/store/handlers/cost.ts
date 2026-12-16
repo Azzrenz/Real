@@ -3,6 +3,7 @@ import type { ChatStoreState, Round, SessionChat } from '../../types';
 import { EMPTY_SESSION, finalizeNodes, nextNarrationId, trimTrailingAnswer } from '../../lib/nodeFactory';
 import { narTail } from '../../narration/pipeline';
 import { t } from '../../../../shared/i18n';
+import { runMsOf } from '../lib/live';
 
 export interface ApplyCtx {
   set: (partial: Partial<ChatStoreState>) => void;
@@ -113,7 +114,7 @@ export function applyCostEvent(ctx: ApplyCtx): void {
             nodes: trimTrailingAnswer(finalizeNodes(liveNodes, 'success'), finalAnswer),
             answer: finalAnswer,
             metrics: {
-              runMs: live.startedAt ? Math.max(0, Date.now() - new Date(live.startedAt).getTime()) : undefined,
+              runMs: runMsOf(live, event.ts),
             },
             totals: {
               tool_count: Number(p.tool_count ?? live.nodes.filter((n) => n.type === 'tool').length),
@@ -121,6 +122,9 @@ export function applyCostEvent(ctx: ApplyCtx): void {
               cost_yuan: typeof p.cost_yuan === 'number' ? p.cost_yuan : undefined,
               peak_tag: typeof p.peak_tag === 'string' ? p.peak_tag : undefined,
               cache_hit_ratio: typeof p.cache_hit_ratio === 'number' ? p.cache_hit_ratio : undefined,
+              // 本轮真实模型必须随轮次定格：标签读的就是它。漏了这一行，之后一换模型，
+              // 历史回答的模型名会被"当前模型"顶替 —— 数据没错，是显示张冠李戴。
+              model: typeof p.model === 'string' ? p.model : live.totals?.model,
             },
           };
           set({

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Real 进度报告 · 2026-11-15</title>
+<style>
+  :root{
+    --ink:#1f2328; --ink-2:#4b5563; --ink-3:#6b7280;
+    --line:#e5e7eb; --line-2:#eef0f3; --bg:#ffffff; --panel:#fafbfc;
+    --ok:#1a7f37; --ok-bg:#e9f7ee; --warn:#9a6700; --warn-bg:#fff8e5;
+    --todo:#57606a; --todo-bg:#f2f4f7; --accent:#0b6bcb;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px; line-height:1.75;
+  }
+  .page{max-width:920px;margin:0 auto;padding:48px 40px 64px}
+  header{border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:28px}
+  .kicker{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--ink-3)}
+  h1{font-size:26px;line-height:1.35;margin:8px 0 10px;letter-spacing:-.01em}
+  .sub{color:var(--ink-2);font-size:13px}
+  h2{font-size:17px;margin:38px 0 12px;letter-spacing:-.01em}
+  h2 .n{color:var(--ink-3);font-weight:400;margin-right:8px;font-variant-numeric:tabular-nums}
+  h3{font-size:14px;margin:22px 0 8px}
+  p{margin:10px 0}
+  .lead{font-size:15px;color:var(--ink);background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:16px 18px}
+  .lead b{font-weight:600}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line-2);vertical-align:top}
+  th{font-weight:600;color:var(--ink-2);font-size:12px;letter-spacing:.02em;background:var(--panel)}
+  td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+  .pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.8;white-space:nowrap}
+  .pill.ok{color:var(--ok);background:var(--ok-bg)}
+  .pill.warn{color:var(--warn);background:var(--warn-bg)}
+  .pill.todo{color:var(--todo);background:var(--todo-bg)}
+  ul{margin:10px 0;padding-left:20px}
+  li{margin:5px 0;color:var(--ink-2)}
+  li b{color:var(--ink);font-weight:600}
+  .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}
+  .stat{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--panel)}
+  .stat .v{font-size:22px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+  .stat .k{font-size:11px;color:var(--ink-3);margin-top:2px}
+  .bar{display:flex;height:10px;border-radius:6px;overflow:hidden;margin:14px 0 8px;border:1px solid var(--line)}
+  .bar span{display:block;height:100%}
+  .legend{display:flex;gap:18px;font-size:11px;color:var(--ink-3)}
+  .legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+  .note{font-size:12px;color:var(--ink-3);border-left:2px solid var(--line);padding-left:12px;margin:14px 0}
+  code{font-family:"Cascadia Code",Consolas,monospace;font-size:12px;background:var(--panel);
+    border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+  .twocol{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  footer{margin-top:44px;border-top:1px solid var(--line);padding-top:14px;font-size:11px;color:var(--ink-3)}
+  @media (max-width:720px){
+    .page{padding:28px 18px 48px}
+    .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .twocol{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div class="kicker">Real · AI 工作台</div>
+  <h1>进度报告：四层器官已闭环，剩「遥控与温度」</h1>
+  <div class="sub">2026-11-15 · 覆盖 P0–P4 与兜底收口 · 依据：方案文档 §11–§19、测试与真机验收记录</div>
+</header>
+
+<p class="lead">
+<b>一句话：</b>这是装在你自己电脑里的一个 AI 小团队——你把活丢进去，几个有名字、记得住事的「自己」分头干完，
+进度和花销随时看得见，而且越用越懂你。<br>
+<b>现在到哪了：</b>身份、工作台、协作、技能、养成五块全部打通，用户不靠开发者、不敲命令行，能从界面走完
+「建一个自己 → 派活 → 看谁在干 → 看花了多少 → 点头收下经验」这条链。尚未做的是手机遥控与外观这类「粘性」功能。
+</p>
+
+<div class="grid">
+  <div class="stat"><div class="v">5 / 6</div><div class="k">计划阶段已交付（P0–P4）</div></div>
+  <div class="stat"><div class="v">990</div><div class="k">后端测试通过（0 失败 / 3 跳过）</div></div>
+  <div class="stat"><div class="v">62</div><div class="k">后端接口（路由注册数）</div></div>
+  <div class="stat"><div class="v">1.7 万</div><div class="k">行代码 · Rust 9.5k + 前端 7.5k</div></div>
+</div>
+
+<div class="bar" role="img" aria-label="阶段完成度">
+  <span style="width:80%;background:#1a7f37"></span>
+  <span style="width:20%;background:#d0d7de"></span>
+</div>
+<div class="legend">
+  <span><i style="background:#1a7f37"></i>已交付并真机验收：P0 身份 / P1 工作台 / P2 协作 / P3 技能 / P4 养成</span>
+  <span><i style="background:#d0d7de"></i>未开始：P5 遥控与外观</span>
+</div>
+
+<h2><span class="n">01</span>每一层现在能干什么</h2>
+<table>
+  <thead><tr><th style="width:96px">阶段</th><th>用户看到的东西</th><th style="width:96px">状态</th></tr></thead>
+  <tbody>
+    <tr><td><b>P0 身份</b></td><td>名册墙上一张张「自己」的卡：名字、职责、头像；点卡就用它开任务；会话头显示「这一棒是谁」。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>P1 工作台</b></td><td>一个页面看全：今日动过几件、跑着几件、卡住几件；五栏看板可拖；账本按天/周与按人分；运行历史。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>P2 协作</b></td><td>一个任务能拉进第二个人（最多 5 人），按规则轮流发言；每句话标发言人；预算用尽自动停。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>P3 技能</b></td><td>能新建、导入本地包、启用/停用；安装前摊开权限清单与校验和；装完在列表里找得到。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>P4 养成</b></td><td>干完活冒出的经验先落成「待点头」；采纳才进技能库/记忆；上下文占比按段显示实数；改人格留下修订史。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>P4.5 像你</b></td><td>复盘能提炼「口径」（先给结论、交付给文件名）；采纳后写进卡的「我的口径」，每轮生效；工作台能看到「你的成分」四个实数。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>兜底</b></td><td>数据库读不出来时，界面报错而不是假装「没有」；同名沉淀不覆盖旧技能；技能开关读不到就不注入。</td><td><span class="pill ok">已交付</span></td></tr>
+    <tr><td><b>P5 遥控</b></td><td>手机上看待办、发一句、拖看板；主题 / 桌面宠。</td><td><span class="pill todo">未开始</span></td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">02</span>质量与证据</h2>
+<div class="twocol">
+  <div>
+    <h3>自动化</h3>
+    <ul>
+      <li><b>990 条后端测试</b>通过，0 失败，3 条跳过；62 个测试文件。</li>
+      <li>前端 <b>typecheck / build / UI 规范检查</b>全绿；接口闭环检查 43 个前端调用对得上 63 条后端路由。</li>
+      <li>25 个数据库迁移，全部可用内存库从零跑到最新。</li>
+    </ul>
+  </div>
+  <div>
+    <h3>真机验收（不是只跑测试）</h3>
+    <ul>
+      <li>两人房真跑 4 棒，账本记录每棒花费与缓存命中，预算到点自动收口。</li>
+      <li>技能：篡改校验和 / 未确认权限 / 重复安装均被拒；正常安装后列表立即可见。</li>
+      <li>养成：采纳落到 <code>SKILL.md</code> 与跨会话记忆；重复采纳 422；同名候选被唯一约束挡住。</li>
+      <li>故障注入：删掉 <code>skill_state</code> / 候选表后接口返回 500，而不是空列表或「已处理过」。</li>
+    </ul>
+  </div>
+</div>
+
+<h2><span class="n">03</span>还缺什么</h2>
+<table>
+  <thead><tr><th>缺口</th><th>影响</th><th style="width:110px">性质</th></tr></thead>
+  <tbody>
+    <tr><td>手机端 / 窄屏工作台（P5）</td><td>离开电脑就看不到进度、发不了话。远程通道本身已通，差一层界面。</td><td><span class="pill todo">待做</span></td></tr>
+    <tr><td>账本成本分项绘图</td><td>数据（未命中/命中/输出三段花费）已经在库里，只是没画出来。</td><td><span class="pill warn">小活</span></td></tr>
+    <tr><td>长时间真人使用</td><td>目前验收靠截图 + 脚本跑流程，没有连续几天真实使用的反馈。</td><td><span class="pill warn">待观察</span></td></tr>
+    <tr><td>技能卸载</td><td>按设计不做，出问题用「停用」，文件仍留在磁盘。</td><td><span class="pill todo">有意不做</span></td></tr>
+    <tr><td>复盘触发有门槛</td><td>一轮至少 10 次工具调用、且写过文件才会复盘。闲聊不会产生候选——这是防注水，不是故障。</td><td><span class="pill todo">有意为之</span></td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">04</span>你可以这样自己验一遍</h2>
+<ul>
+  <li><b>重启一次 Real</b>（新后端已替换进应用内置程序，开着的窗口还是旧的）。</li>
+  <li>切「工作台」：看名册墙、今日、账本、技能、看板、养成六块是否都在、数字是否说得通。</li>
+  <li>点一张「自己」的卡 → 改一句人格 → 保存 → 再点「修订史」，应看到上一版并能对照。</li>
+  <li>派一个要动手的活（会写文件的那种），跑完后「养成」里应出现待点头的经验；点「采纳」，去技能或记忆里找它。</li>
+  <li>把任一技能「停用」，再发一句用它的指令，确认它不被注入；启用后恢复。</li>
+</ul>
+
+<h2><span class="n">05</span>时间成本怎么看</h2>
+<p>方案里 P0–P4 的原估是 <b>约 22 人日</b>；这次实际跨两个自然日完成，但<b>不能直接折算成人日</b>——
+能力大部分来自已有的底座（每轮一决策的收敛循环、账本与止损、读写改跑四件套、前缀缓存），
+这段时间主要花在「把已经算出来的东西摆到台面上」和补边界上。</p>
+<table>
+  <thead><tr><th>对比</th><th>参考周期</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>从零做视频里那种演示型工作台</td><td class="num">2–4 周 / 1 人</td><td>能看、能演示，边界可以先不管</td></tr>
+    <tr><td>我们补「壳」到同样能演示</td><td class="num">5–8 天</td><td>名册墙、房间、看板、账本、技能、养成已完成</td></tr>
+    <tr><td>演示型产品补齐到「能天天用」</td><td class="num">再 3–5 倍</td><td>差距在止损、账目、缓存分区、权限围栏、回归测试</td></tr>
+  </tbody>
+</table>
+<p class="note">结论：现在再做「能拍视频的东西」我们更快，因为发动机已经在；真正贵的是那些不上镜、但决定「用三天还是用三个月」的部分。</p>
+
+<h2><span class="n">06</span>建议的下一步</h2>
+<ol>
+  <li><b>先让它在真实使用里跑几天</b>，把「界面看得见但用着别扭」的地方记下来——这比继续加功能值钱。</li>
+  <li><b>再开 P5 的窄屏工作台</b>：远程通道已有，补一层能看的界面 + PWA，手机上就能派活、看账。</li>
+  <li><b>顺手补账本分项</b>：数据已经在 <code>llm.usage</code> 里，只差画三条颜色。</li>
+  <li><b>暂缓</b>主题、桌面宠这类装饰；也暂不做技能卸载（停用已够）。</li>
+</ol>
+
+<footer>
+  数据口径：测试数为 <code>cargo test</code> 全量结果（990 通过 / 0 失败 / 3 跳过）；代码行数为 <code>server/src</code> 与 <code>client/src</code> 统计；
+  接口数为路由注册条数。所有验收均在临时数据目录完成，未触碰你的真实数据。
+</footer>
+
+</div>
+</body>
+</html>

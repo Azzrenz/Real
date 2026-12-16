@@ -336,6 +336,17 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_hint_gives_each_candidate_line_text() {
+        // 只给行号 = "有 2 处，但不知哪一处"，模型得再 read 一遍；
+        // 每处带首行原文后，模型能直接认出目标并改写成 line 模式（少一整轮）。
+        let content = "fn f() {\n    let a = 1;\n}\n\nfn f() {\n    let b = 2;\n}\n";
+        let hint = find_ambiguous_hint(content, "fn f() {", 2);
+        assert!(hint.contains("各处首行"), "应给出候选清单: {hint}");
+        assert!(hint.contains("L1: fn f() {"), "第一处应带行号+原文: {hint}");
+        assert!(hint.contains("L5: fn f() {"), "第二处应带行号+原文: {hint}");
+    }
+
+    #[test]
     fn ambiguous_hint_single_char_find() {
         // 极端：find 是单个字符（如 "}"），匹配极多——仍能列出位置并给窗口
         let content = "{\n}\nfn f() {\n    let x = 1;\n}\n";

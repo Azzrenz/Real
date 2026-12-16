@@ -21,7 +21,7 @@ export const chatApi = {
     ),
 
   interject: (sessionId: string, text: string, mode: 'append' | 'interrupt' = 'append') =>
-    http.post<{ ok: boolean; queued: number }>(EP.chat.interject(sessionId), { text, mode }),
+    http.post<{ ok: boolean; queued: number; running?: boolean }>(EP.chat.interject(sessionId), { text, mode }),
 
   confirm: (
     sessionId: string,

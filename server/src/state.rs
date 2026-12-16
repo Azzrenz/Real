@@ -102,6 +102,16 @@ impl AppState {
         }
     }
 
+    /// 该会话此刻是否真的有一个 run 在跑（cancels 坑位由 CancelGuard 在 run_agent 退出时清理）。
+    /// 判断「插话该入队还是按新消息发」以它为准，不读 sessions.status：status 可能是
+    /// planning/blocked 这些终态，也可能在 run 已退出后仍残留非 done 值。
+    pub fn has_active_run(&self, session_id: &str) -> bool {
+        self.cancels
+            .lock()
+            .map(|m| m.contains_key(session_id))
+            .unwrap_or(false)
+    }
+
     /// 无条件清坑：会话已删除（整条会话的生命周期结束，坑位无意义）
     pub fn forget_run(&self, session_id: &str) {
         self.cancels

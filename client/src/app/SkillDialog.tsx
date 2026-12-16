@@ -8,9 +8,18 @@ import { t } from '../shared/i18n';
    Chinese and only the option label is translated. */
 const SKILL_CATEGORIES = ['架构', 'UI', '工程', '排障', '应用'];
 
-export function SkillDialog({ onClose, onManage }: { onClose: () => void; onManage?: () => void }) {
+export function SkillDialog({
+  onClose,
+  onManage,
+  initialTab = 'list',
+}: {
+  onClose: () => void;
+  onManage?: () => void;
+  /** 从工作台/技能面板点「新建」进来时，直接落在填写页，不让用户再点一次。 */
+  initialTab?: 'list' | 'add';
+}) {
   const [skills, setSkills] = useState<SkillEntry[]>([]);
-  const [tab, setTab] = useState<'list' | 'add'>('list');
+  const [tab, setTab] = useState<'list' | 'add'>(initialTab);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('架构');

@@ -1,6 +1,7 @@
 //! SSE 事件域（收口：原 4 文件 → 1）
 
 pub mod gate;
+pub mod tool_images;
 
 use crate::db::repos;
 use crate::error::{AppError, AppResult};

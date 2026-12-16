@@ -7,36 +7,36 @@ const TUNE_PRESETS = [
   {
     id: 'lean',
     name: '默认',
-    tip: '出厂默认：输出上限 8192、回合上限 100、保留最少，落盘线 8,000 字符。单次最便宜、调用次数最少；代价是模型记性短，长任务可能中途迷路。',
+    tip: '出厂默认：输出上限 8192、回合上限 100、保留最少，落盘线 32,000 / 精读线 64,000，预览 1,200+800 字符。单次最便宜、调用次数最少；代价是模型记性短，长任务可能中途迷路。',
     vals: {
       maxRounds: '100',
       maxOutputTokens: '8192',
       taskKeepOutputs: '3',
       taskStubMinBytes: '4000000',
       archiveKeepRecent: '1',
-      // 落盘阈值 = **旧套**（改动前的出厂值，8K 线）：读一次更容易落盘，上下文更省。
-      readSpillThreshold: '8000',
-      readLinesSpillThreshold: '40000',
-      spillPreviewHead: '200',
-      spillPreviewTail: '120',
+      // 落盘阈值（2026-12-12 全链上移）：让 spill 只拦"会撑爆的单条"，不再做日常节制。
+      readSpillThreshold: '32000',
+      readLinesSpillThreshold: '64000',
+      spillPreviewHead: '1200',
+      spillPreviewTail: '800',
       spillMaxFileBytes: '8388608',
     },
   },
   {
     id: 'normal',
     name: '平衡',
-    tip: '已停用（灰度）：回合 50、输出上限 65536、落盘线 16,000。',
+    tip: '已停用（灰度）：回合 50、输出上限 65536、落盘线同出厂（32,000 / 64,000）。',
     vals: {
       maxRounds: '50',
       maxOutputTokens: '65536',
       taskKeepOutputs: '6',
       taskStubMinBytes: '2304',
       archiveKeepRecent: '2',
-      // 落盘阈值 = **新套**（2026-09-25 按 13 条落盘采样定的 16K 线）：少落盘、少回取。
-      readSpillThreshold: '16000',
-      readLinesSpillThreshold: '40000',
-      spillPreviewHead: '200',
-      spillPreviewTail: '120',
+      // 落盘阈值与出厂默认同值：两档的差别只在回合/输出/保留条数，不在 spill。
+      readSpillThreshold: '32000',
+      readLinesSpillThreshold: '64000',
+      spillPreviewHead: '1200',
+      spillPreviewTail: '800',
       spillMaxFileBytes: '8388608',
     },
   },

@@ -85,12 +85,19 @@ pub async fn maybe_update_title(
         .instructions(system.to_string())
         .input(vec![InputItem::user_message(&brief)])
         .temperature(0.1)
-        .max_output_tokens(100)
+        // 命名只要一行 JSON：关思考（GLM 恒开思考时 100 token 全被 reasoning 吃掉，
+        // content 恒空 → 标题从来没改成过）。放宽到 512 给 JSON 留余量。
+        .reasoning_effort("none")
+        .max_output_tokens(512)
         .user(session_id)
         .build();
 
-    let Ok(res) = state.llm.stream_complete(&req).await else {
-        return;
+    let res = match state.llm.stream_complete(&req).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(session = %session_id, error = %e, "会话命名调用失败");
+            return;
+        }
     };
     // 解析 JSON（模型可能裹代码块 → 取最外层 {..}）
     let t = res.output_text.trim();

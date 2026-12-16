@@ -183,4 +183,50 @@ mod tests {
         assert!(out.contains("结论要点"), "锚本身仍要在（只隔离字面，不砍内容）：{out}");
         assert!(out.contains("尚未落地"), "结论正文仍在：{out}");
     }
+
+    /// 0022：一轮的用量必须随轮日志落库 —— 账本卡片全靠这一行，内存里的 CostTracker 刷新即失。
+    #[tokio::test]
+    async fn turn_usage_is_persisted() {
+        use crate::agent::memory::turn_log::{record_turn, TurnUsage};
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let sid = "s-usage";
+        sqlx::query(
+            "INSERT INTO sessions (id, title, status, system_prompt, created_at, updated_at)
+             VALUES (?1, 't', 'idle', '', '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z')",
+        )
+        .bind(sid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let usage = TurnUsage {
+            cost_yuan: 0.1234,
+            input_tokens: 1500,
+            output_tokens: 300,
+            cached_tokens: 1200,
+            agent_id: "aluo".into(),
+            model: "deepseek-v4-flash".into(),
+        };
+        record_turn(&pool, sid, "整理文件", "已归到 4 个文件夹", &[], &usage)
+            .await
+            .unwrap();
+
+        let (cost, i, o, c, agent, model): (f64, i64, i64, i64, String, String) = sqlx::query_as(
+            "SELECT cost_yuan, input_tokens, output_tokens, cached_tokens, agent_id, model
+             FROM turn_logs WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!((cost - 0.1234).abs() < 1e-9, "成本必须按原值入账，不许先舍到分");
+        assert_eq!((i, o, c), (1500, 300, 1200), "三项 token 分开记");
+        assert_eq!(agent, "aluo", "账要能按 Agent 切面统计");
+        assert_eq!(model, "deepseek-v4-flash", "事后调价不该篡改历史——模型名必须落下");
+    }
 }

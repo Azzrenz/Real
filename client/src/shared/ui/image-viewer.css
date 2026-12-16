@@ -1,0 +1,148 @@
+/* 全屏大图查看器 + 正文内联图片。两处共用一套变量，不引入新色。 */
+
+/* ---- 正文里的本地图片 ---- */
+.prose img.md-img {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  cursor: zoom-in;
+}
+
+/* ---- 全屏查看器 ---- */
+.img-lb {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, #000 76%, transparent);
+  backdrop-filter: blur(2px);
+}
+/* 标题栏贴在图片上沿、与图片同一个框：整块随图片居中，点图片/栏都不关闭。 */
+.img-lb-frame {
+  display: inline-flex;
+  flex-direction: column;
+  max-width: 92vw;
+  max-height: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--panel);
+}
+.img-lb-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border-soft);
+}
+.img-lb-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12px;
+}
+.img-lb-count { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
+.img-lb-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.img-lb-act {
+  padding: 3px 8px;
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.img-lb-act:hover { color: var(--text); border-color: var(--border-strong); }
+.img-lb-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.img-lb-close:hover { color: var(--text); border-color: var(--border-strong); }
+
+.img-lb-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+}
+.img-lb-img {
+  display: block;
+  max-width: 92vw;
+  max-height: calc(100vh - 130px);
+  object-fit: contain;
+  background: color-mix(in srgb, var(--panel) 40%, transparent);
+}
+.img-lb-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.img-lb-nav:hover { border-color: var(--border-strong); }
+.img-lb-nav.prev { left: 10px; }
+.img-lb-nav.next { right: 10px; transform: translateY(-50%) rotate(180deg); }
+
+.img-lb-thumbs {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  padding: 10px 14px 14px;
+  overflow-x: auto;
+}
+.img-lb-thumb {
+  flex: none;
+  width: 54px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  overflow: hidden;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.img-lb-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.img-lb-thumb:hover { opacity: 0.85; }
+.img-lb-thumb.on { opacity: 1; border-color: var(--real-border); }
+
+/* 用户消息里的图片：点击放大 */
+.msg-attach-thumb {
+  display: inline-flex;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}

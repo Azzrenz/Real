@@ -1,6 +1,6 @@
 //! 基座：消息进 → 答案出（三相自旋工作流）
 
-use crate::agent::context::CONVERGENT_SYSTEM_PROMPT;
+
 use crate::error::{is_transport_error, is_upstream_unavailable, AppError, AppResult};
 use crate::model::types::{
     to_wire_items, FunctionCall, InputItem, ResponsesRequest, StreamResult, ToolChoice,
@@ -32,12 +32,17 @@ pub struct AgentOutcome {
 
 // 入口：工作平台唯一的 agent 启动点（chat 路由 / 定时任务共用）
 
+/// `as_agent`：以谁的身份跑（房间用）。`None` = 用会话绑定的那个。
+/// `owns_run`：本次调用是否顺手守住 run 槽位。房间一次消息跑多轮、共用同一个令牌，
+/// 槽位必须由驱动层独占——每轮各守一次，第一轮结束就把槽清掉，后面几轮取消不动。
 pub async fn run_agent(
     ctx: &AppState,
     session_id: &str,
     user_input: &str,
     image_blocks: Vec<Value>,
     run: crate::state::RunHandle,
+    as_agent: Option<&str>,
+    owns_run: bool,
 ) -> AppResult<AgentOutcome> {
     let run_id = run.run_id.clone();
     let user_input = crate::routes::chat::sanitize_user_input(user_input).trim().to_string();
@@ -67,15 +72,33 @@ pub async fn run_agent(
             Some(i) => (&rest[..i], rest[i..].trim()),
             None => (rest, ""),
         };
+        // 停用的技能不注入：启停必须真的有作用，否则「关掉」只是个装饰。
+        // 名单读不到时按「不可用」处理：少用一个技能是小事，违背用户关掉的开关不是。
+        let usable = match crate::routes::skills::disabled_names(&ctx.pool).await {
+            Ok(off) => !off.contains(&crate::routes::skills::sanitize_skill_name(nm)),
+            Err(e) => {
+                tracing::error!(error = %e, skill = nm, "停用名单读取失败：本轮不注入该技能");
+                false
+            }
+        };
+        if !usable {
+            tracing::info!(skill = nm, "技能已停用，本轮不注入正文");
+        }
         match crate::routes::skills::load_skill_text(nm) {
-            Some(skill) => {
+            Some(skill) if usable => {
+                // 围栏：技能正文是外部文本，不能与系统纪律平铺（见 context::fence_skill）
+                let fenced = crate::agent::context::fence_skill(nm, &skill);
                 if args.is_empty() {
-                    format!("{skill}\n\n【本轮任务】按以上技能工作流执行。")
+                    format!("{fenced}
+
+【本轮任务】按以上技能工作流执行。")
                 } else {
-                    format!("{skill}\n\n【本轮任务】按以上技能工作流执行，任务参数：{args}")
+                    format!("{fenced}
+
+【本轮任务】按以上技能工作流执行，任务参数：{args}")
                 }
             }
-            None => user_input,
+            _ => user_input,
         }
     } else {
         user_input
@@ -88,16 +111,18 @@ pub async fn run_agent(
 
     // run 的身份与取消令牌由路由层创建（routes/chat.rs open_run）——
     let cancel = run.cancel.clone();
-    let _guard = crate::state::CancelGuard::new(ctx, session_id, &run_id);
+    let _guard = owns_run.then(|| crate::state::CancelGuard::new(ctx, session_id, &run_id));
 
     let (model, effort) = {
         let model = ctx.effective_model(session_id).await;
         let s = ctx.settings.read().await;
-        // 档位决策的**唯一实现** = `config::settings::resolve_effort`（含按任务复杂度自适应）。
-        let effort = crate::config::settings::resolve_effort(
+        // 档位决策的**唯一实现** = `config::settings::resolve_effort_for`（按模型覆盖优先，其次全局自适应）。
+        let effort = crate::config::settings::resolve_effort_for(
+            &model,
             &s.thinking_mode,
             &s.thinking_effort,
             &user_input,
+            &s.model_efforts,
         );
         (model, effort)
     };
@@ -165,21 +190,33 @@ pub async fn run_agent(
     };
     // 技能薄索引（0028）：只注入 name+description（目录扫描，薄）；用户以 /技能名 调用全文
     if let Ok(rd) = std::fs::read_dir(crate::routes::skills::skills_root()) {
-        let mut idx = String::from("【可用技能】（输入 /技能名 参数 调用）：");
-        let mut n = 0;
-        for e in rd.flatten() {
-            if let Ok(raw) = std::fs::read_to_string(e.path().join("SKILL.md")) {
-                // 技能索引只取 name+description（分类是给人看列表用的，不占 prompt 预算）
-                let (name, description, _category, _) = crate::routes::skills::parse_skill_md(&raw);
-                if !name.is_empty() {
-                    idx.push_str(&format!("\n- /{name}：{description}"));
-                    n += 1;
+        // 停用的技能不该出现在「可用技能」里 —— 那等于告诉模型它可用。
+        // 名单读不到就整块不注入：宁可这轮少一个索引，也不能把用户关掉的技能说成可用。
+        let off = match crate::routes::skills::disabled_names(&ctx.pool).await {
+            Ok(o) => Some(o),
+            Err(e) => {
+                tracing::error!(error = %e, "停用名单读取失败：本轮不注入技能索引");
+                None
+            }
+        };
+        if let Some(off) = off {
+            let mut idx = String::from("【可用技能】（输入 /技能名 参数 调用）：");
+            let mut n = 0;
+            for e in rd.flatten() {
+                if let Ok(raw) = std::fs::read_to_string(e.path().join("SKILL.md")) {
+                    // 技能索引只取 name+description（分类是给人看列表用的，不占 prompt 预算）
+                    let (name, description, _category, _) =
+                        crate::routes::skills::parse_skill_md(&raw);
+                    if !name.is_empty() && !off.contains(&name) {
+                        idx.push_str(&format!("\n- /{name}：{description}"));
+                        n += 1;
+                    }
                 }
             }
-        }
-        if n > 0 {
-            let idx = cap_inject(idx, env_cap("REAL_SKILL_IDX_CAP", crate::agent::history::th::INJECT_SKILL_IDX_CHARS), "技能索引");
-            memory_ctx = if memory_ctx.is_empty() { idx } else { format!("{memory_ctx}\n\n{idx}") };
+            if n > 0 {
+                let idx = cap_inject(idx, env_cap("REAL_SKILL_IDX_CAP", crate::agent::history::th::INJECT_SKILL_IDX_CHARS), "技能索引");
+                memory_ctx = if memory_ctx.is_empty() { idx } else { format!("{memory_ctx}\n\n{idx}") };
+            }
         }
     }
     if !path_facts.is_empty() {
@@ -197,7 +234,7 @@ pub async fn run_agent(
         };
     }
     // 记忆作用域：`shared`（按工作区跨会话共享）| `session`（只在本任务可见）。
-    let memory_shared = crate::db::repos::memory_scope_shared(&ctx.pool).await;
+    let memory_shared = crate::db::repos::memory_scope_shared_for(&ctx.pool, Some(session_id)).await;
     if memory_shared {
         let dir = crate::path::data_root::scripts_dir().display().to_string();
         let idx = crate::path::data_root::scripts_index(10);
@@ -262,12 +299,33 @@ pub async fn run_agent(
         }
     });
 
+    // 系统前缀：共用纪律块 → Agent 卡块（本会话绑定的 Agent；未绑定 = 默认人格）→ 收尾块。
+    // 只装配一次（见 ADR 0001：段序即缓存，每轮重算等于把缓存全量作废）。
+    let prefix: Arc<str> = {
+        let block = match as_agent {
+            Some(id) => crate::agent::persona::block_for_agent(id),
+            None => crate::agent::persona::block_for_session(&ctx.pool, session_id).await,
+        };
+        Arc::from(crate::agent::context::system_prefix(block.as_deref()))
+    };
+    // 本轮账记在谁名下：房间按**发言者**记，不按会话的房主记 ——
+    // 否则"按 Agent 的花费"会把整间房的账都算到主持人头上。
+    let accountant = match as_agent {
+        Some(id) => id.to_string(),
+        None => crate::db::repos::get_session_agent_id(&ctx.pool, session_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+
     let loop_ = Loop {
         ctx,
         session_id: session_id.to_string(),
         run_id: run_id.clone(),
         model,
         effort,
+        prefix,
         image_blocks,
         tools: ctx.registry.tools(),
         history,
@@ -305,7 +363,7 @@ pub async fn run_agent(
 
     match outcome {
         Ok((answer, _rounds, tool_calls, changed)) => {
-            let (llm_calls, cost_yuan, ratio, peak_tag) = {
+            let (llm_calls, cost_yuan, ratio, peak_tag, in_tok, out_tok, cached_tok, raw_cost) = {
                 let c = cost.lock().unwrap_or_else(|e| e.into_inner());
                 // 计价标签：一口价=flat；峰谷按倍率标 peak/offpeak。
                 let tag = if crate::pricing::is_flat_pricing(&billing_model) {
@@ -318,7 +376,16 @@ pub async fn run_agent(
                         "offpeak".to_string()
                     }
                 };
-                (c.call_count, crate::cost::CostTracker::round_to_fen(c.total_yuan()), c.cache_hit_ratio(), tag)
+                (
+                    c.call_count,
+                    crate::cost::CostTracker::round_to_fen(c.total_yuan()),
+                    c.cache_hit_ratio(),
+                    tag,
+                    c.total_input_tokens,
+                    c.total_output_tokens,
+                    c.total_cache_hit_tokens,
+                    c.total_yuan(),
+                )
             };
             let _ = crate::sse::emit(ctx, session_id, crate::sse::EV_COMPLETE, crate::sse::with_run(json!({
                 "model": billing_model,
@@ -332,8 +399,40 @@ pub async fn run_agent(
                 "plan_steps": [],
             }), &run_id)).await;
             let _ = crate::agent::memory::store_conversation_roll(&ctx.pool, session_id, &user_input, &answer).await;
-            // 轮任务日志：结论要点 + 激活关键词入 turn_logs，
-            let _ = crate::agent::memory::turn_log::record_turn(&ctx.pool, session_id, &user_input, &answer, &changed).await;
+            // 项目进度卡：每轮收尾追加一行**客观事实**（日期 + 请求 + 改动数 + commit）。
+            // 只记事实、不写摘要：摘要会漂，"改了 12 个文件、commit 9f3c2ab"不会。
+            if let Some(ws) = crate::db::repos::get_session_workspace(&ctx.pool, session_id)
+                .await
+                .ok()
+                .flatten()
+            {
+                let commit = crate::agent::memory::cognition::git_commit(&ws);
+                if let Err(e) = crate::agent::memory::cognition::record_round(
+                    &ws,
+                    &user_input,
+                    changed.len(),
+                    commit.as_deref(),
+                ) {
+                    tracing::warn!(error = %e, workspace = %ws, "项目进度卡写入失败（不影响本轮）");
+                }
+            }
+            // 轮任务日志：结论要点 + 激活关键词 + **本轮用量**入 turn_logs。
+            // 用量必须落库：内存里的 CostTracker 随会话结束消失，账本卡片全靠这一行。
+            {
+                let agent_id = accountant.clone();
+                let usage = crate::agent::memory::turn_log::TurnUsage {
+                    cost_yuan: raw_cost,
+                    input_tokens: in_tok as i64,
+                    output_tokens: out_tok as i64,
+                    cached_tokens: cached_tok as i64,
+                    agent_id,
+                    model: billing_model.clone(),
+                };
+                let _ = crate::agent::memory::turn_log::record_turn(
+                    &ctx.pool, session_id, &user_input, &answer, &changed, &usage,
+                )
+                .await;
+            }
             // 真动过文件才叫任务：闲聊与纯问答不占用任务名与板块标签
             if !changed.is_empty() {
                 crate::agent::naming::apply(&ctx.pool, session_id, &user_input).await;
@@ -433,6 +532,9 @@ struct Ledger {
     read_seen: std::collections::HashSet<String>,
     /// 上一次 run 命令参数签名（同签名重跑不算探索进展）
     last_run_sig: u64,
+    /// 其它「有动作/新信息」工具的上次参数签名（按工具名分槽）：computer / list / search /
+    /// web_fetch / web_search —— 新签名才算探索进展，同参数重复调用不算。
+    action_sigs: std::collections::HashMap<String, u64>,
     /// 只读收窄态：连续零进展达收窄档后进入——禁 write/modify/run，逼收束总结或向用户提问。
     narrowed: bool,
     /// 路径证据账：已实证存在的目录/文件（防路径漂移）。
@@ -457,6 +559,9 @@ struct Loop<'a> {
     run_id: String,
     model: String,
     effort: String,
+    /// 本轮的系统前缀（共用纪律块 → Agent 卡 → 收尾块，见 ADR 0001）。
+    /// 装配一次、整轮复用：它必须逐字节稳定，任何"每轮重算"都会让缓存归零。
+    prefix: Arc<str>,
     image_blocks: Vec<Value>,
     tools: Vec<crate::model::types::ToolDef>,
     history: Vec<InputItem>,
@@ -574,6 +679,7 @@ impl Loop<'_> {
             last_explore_round: 0,
             read_seen: std::collections::HashSet::new(),
             last_run_sig: 0,
+            action_sigs: std::collections::HashMap::new(),
             narrowed: false,
             path_map: Vec::new(),
             same_file_fails: std::collections::HashMap::new(),
@@ -699,66 +805,7 @@ impl Loop<'_> {
             let t_phase_round = std::time::Instant::now();
 
             // ── 插话注入：用户运行中发言作为真实用户消息注入对话流 ──
-            match crate::db::repos::drain_interjections(&self.ctx.pool, &self.session_id, st.rounds as i64)
-                .await
-            {
-                Ok(inj) if !inj.is_empty() => {
-                    for it in &inj {
-                        st.items.push(InputItem::Message {
-                            role: "user".into(),
-                            content: json!(format!(
-                                "【任务中途插话·非新任务】以下是用户在任务运行中的补充说明：继续按当前任务收束，不要把它当作新的任务目标：\n{}",
-                                it.text
-                            )),
-                            tool_calls: None,
-                        });
-                        // 插话以事件身份进流：前端在注入点渲染内联用户气泡
-                        self.emit(
-                            crate::sse::EV_USER_INTERJECTION,
-                            json!({ "text": it.text, "round": st.rounds }),
-                        )
-                        .await;
-                        if let Ok(pending) = crate::db::repos::consumed_interjections_without_message(
-                            &self.ctx.pool,
-                            &self.session_id,
-                        )
-                        .await
-                        {
-                            for (iid, text) in pending {
-                                let item = json!({
-                                    "type": "message",
-                                    "role": "user",
-                                    "interjection": true,
-                                    "content": [{"type": "input_text", "text": text}],
-                                });
-                                if let Ok(m) = crate::db::repos::insert_message(
-                                    &self.ctx.pool,
-                                    &self.session_id,
-                                    "user",
-                                    &text,
-                                    Some(&serde_json::to_string(&item).unwrap()),
-                                )
-                                .await
-                                {
-                                    let _ = crate::db::repos::attach_interjection_message(
-                                        &self.ctx.pool,
-                                        iid,
-                                        &m.id,
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                    }
-                    self.emit(
-                        crate::sse::EV_MESSAGE,
-                        json!({"text": format!("（已看到你的 {} 条插话，正在并入当前任务）", inj.len())}),
-                    )
-                    .await;
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(session = self.session_id, error = %e, "插话注入失败（不影响本轮）"),
-            }
+            self.inject_pending_interjections(&mut st).await;
 
             // 状态镜像（护栏家族·成功空转）：只反射事实，不指路不判定
             self.mirror_if_stuck(&mut st, max_rounds).await;
@@ -899,12 +946,22 @@ impl Loop<'_> {
                 }
             }
 
+            // 进展三态：
+            //  - 改了文件（write/modify 成功）→ 实体进展：清零 + 解除收窄/宽限/久探标记；
+            //  - 探索有真新东西（首读新文件 / 新 run 命令 / 新的 computer·检索动作）→ 也算进展：
+            //    清零 + 解除只读收窄。以前只有「改文件」才解收窄，而收窄期间 write/modify/run
+            //    全被拦 —— 收窄一旦进入就永远解不开（文案写的「自动解除」是空话）。
+            //  - 都没有 → stall_count += 1。
             if st.last_edit_round == st.rounds {
                 st.stall_count = 0;
                 st.stall_grace = 0;
                 st.narrowed = false;
                 st.idle_hinted = false;
-            } else if st.last_explore_round != st.rounds {
+            } else if st.last_explore_round == st.rounds {
+                st.stall_count = 0;
+                st.stall_grace = 0;
+                st.narrowed = false;
+            } else {
                 st.stall_count += 1;
             }
             // 唤醒档：到达阈值那一轮经 pending_tail 注入一次（一次性尾部提示，次轮生效即被 take）
@@ -985,6 +1042,86 @@ impl Loop<'_> {
         self.terminate(&mut st, &format!("达到轮次上限（{max_rounds} 轮）")).await
     }
 
+    /// 排空并注入待处理插话：作为真实用户消息追加到对话流末尾，同时发事件让前端在注入点
+    /// 渲染内联用户气泡，并把插话落成 messages 行（带 interjection 标记，历史重建可见）。
+    /// 返回本次注入的条数。drain_interjections 是原子取走（置 consumed），不会重复注入。
+    async fn inject_pending_interjections(&self, st: &mut Ledger) -> usize {
+        let inj = match crate::db::repos::drain_interjections(
+            &self.ctx.pool,
+            &self.session_id,
+            st.rounds as i64,
+        )
+        .await
+        {
+            Ok(inj) => inj,
+            Err(e) => {
+                tracing::warn!(session = self.session_id, error = %e, "插话注入失败（不影响本轮）");
+                return 0;
+            }
+        };
+        if inj.is_empty() {
+            return 0;
+        }
+        for it in &inj {
+            // 口吻必须是「用户本人的直接指令」：旧文案写成「补充说明…不要当作新任务目标」，
+            // 模型常把它当背景噪音忽略 —— 插话要的是被落实，不是被记录。
+            st.items.push(InputItem::Message {
+                role: "user".into(),
+                content: json!(format!(
+                    "【用户插话 · 必须在当前任务里落实】这是用户本人在你干活时直接追加的指令/修正（不是闲聊、不是背景信息）。\
+若它与你的原计划冲突，以它为准；若本轮刚开始收尾，先按它调整再交付，并在最终回复里明确回应这条插话：\n{}",
+                    it.text
+                )),
+                tool_calls: None,
+            });
+            // 插话以事件身份进流：前端在注入点渲染内联用户气泡
+            self.emit(
+                crate::sse::EV_USER_INTERJECTION,
+                json!({ "text": it.text, "round": st.rounds }),
+            )
+            .await;
+        }
+        // 落成真实 user 消息（带 interjection 标记）：下次历史重建时插话仍在对话里，
+        // 不会只剩一次 SSE 气泡、模型下一轮却看不到。按 message_id 回填关联。
+        if let Ok(pending) = crate::db::repos::consumed_interjections_without_message(
+            &self.ctx.pool,
+            &self.session_id,
+        )
+        .await
+        {
+            for (iid, text) in pending {
+                let item = json!({
+                    "type": "message",
+                    "role": "user",
+                    "interjection": true,
+                    "content": [{"type": "input_text", "text": text}],
+                });
+                if let Ok(m) = crate::db::repos::insert_message(
+                    &self.ctx.pool,
+                    &self.session_id,
+                    "user",
+                    &text,
+                    Some(&serde_json::to_string(&item).unwrap()),
+                )
+                .await
+                {
+                    let _ = crate::db::repos::attach_interjection_message(
+                        &self.ctx.pool,
+                        iid,
+                        &m.id,
+                    )
+                    .await;
+                }
+            }
+        }
+        self.emit(
+            crate::sse::EV_MESSAGE,
+            json!({"text": format!("（已看到你的 {} 条插话，正在并入当前任务）", inj.len())}),
+        )
+        .await;
+        inj.len()
+    }
+
     /// 决策相原子步：组请求（items + tools 字段）→ 流式调用
     async fn decide(&self, items: &[InputItem]) -> AppResult<StreamResult> {
         let items: Vec<InputItem> = crate::agent::history::reconcile_for_request(items);
@@ -993,13 +1130,13 @@ impl Loop<'_> {
         // 前缀探针：盯住「instructions + tools」这 32KB 是否漂移。它不在这条 items 路径上，
         crate::agent::history::prefix_probe(
             &self.session_id,
-            (*CONVERGENT_SYSTEM_PROMPT).len(),
+            self.prefix.len(),
             &self.tools,
         );
         // 上下文构成快照（成本度量·一）：每轮请求前拆各段字节并落 ctx.snapshot 事件——
         self.emit(
             crate::sse::EV_CTX_SNAPSHOT,
-            context_snapshot((*CONVERGENT_SYSTEM_PROMPT).len(), &self.tools, &items),
+            context_snapshot(self.prefix.len(), &self.tools, &items),
         )
         .await;
         let wire = to_wire_items(&items);
@@ -1012,7 +1149,7 @@ impl Loop<'_> {
             .await;
         }
         let req = ResponsesRequest::builder(&self.model)
-            .instructions((*CONVERGENT_SYSTEM_PROMPT).to_string())
+            .instructions(self.prefix.to_string())
             .input(wire)
             .tools(self.tools.clone())
             .tool_choice(ToolChoice::Auto)
@@ -1025,7 +1162,7 @@ impl Loop<'_> {
                     .max_output_tokens
                     .load(std::sync::atomic::Ordering::Relaxed),
             )
-            .user(&self.session_id)
+            .user(&crate::agent::context::cache_user())
             .build();
 
         let mut on_reasoning = {
@@ -1152,6 +1289,21 @@ impl Loop<'_> {
             }
             return Ok(None);
         }
+        // ★ 插话优先于收尾：模型这边刚说完，但用户中途补的话还排在队列里没进来 ——
+        // 这时候若直接收敛，那句话会被下一次发送当「过期插话」作废（用户感受就是「总被忽略」）。
+        // 按非收敛处理：把这段文字按助手发言记进历史（execute_round 负责），下一轮开头把
+        // 插话注入后再让模型接着处理。pending 数用一次轻量 COUNT，正常任务（无插话）零开销。
+        if crate::db::repos::count_pending_interjections(&self.ctx.pool, &self.session_id)
+            .await
+            .unwrap_or(0)
+            > 0
+        {
+            tracing::info!(
+                session = %self.session_id, round = st.rounds,
+                "收尾前发现未消费插话：暂不收敛，注入插话后继续"
+            );
+            return Ok(None);
+        }
         st.finished = true;
         self.message_emitter.flush();
         { let pool = &self.ctx.pool;
@@ -1270,7 +1422,14 @@ impl Loop<'_> {
             }
         }
         let mut ok_any = false;
-        for fc in &fcs {
+        // 并行只读：同一轮里全是只读工具且不止一个时并发执行；混进任何写/跑就回落串行，
+        // 非并行轮次的行为（确认门、路径纠正、记账顺序）逐字节不变。
+        let parallel_ok = fcs.len() >= 2
+            && fcs.iter().all(|fc| super::tooling::is_parallel_readonly(&fc.name));
+        if parallel_ok {
+            self.run_readonly_batch(st, &fcs, &mut ok_any).await;
+        }
+        for fc in fcs.iter().filter(|_| !parallel_ok) {
             if st.narrowed && matches!(fc.name.as_str(), "write" | "modify" | "run") {
                 let call_id = fc.call_id.clone();
                 let tool = fc.name.clone();
@@ -1279,7 +1438,7 @@ impl Loop<'_> {
                     &tool,
                     "【只读收窄】任务已连续多轮零新进展，写/跑类工具暂时停用。本轮只做两件事之一：\
 ① 直接输出收束总结（试过什么/为何卡/还差什么信息）；② 用 ask 向用户提问（一问续命）。\
-产出新修改且生效后收窄自动解除。",
+下一轮读到新文件 / 跑到新命令 / 做出新动作或新修改后自动解除。",
                     0,
                 );
                 st.tool_trace.push((fc.name.clone(), false));
@@ -1369,6 +1528,58 @@ impl Loop<'_> {
             st.bad_rounds = 0;
         } else {
             st.bad_rounds += 1;
+        }
+    }
+
+    /// 只读工具批量执行（同一轮多个独立读/搜调用并发跑，省掉 N-1 次互相等待）。
+    /// 输出按原始顺序回填，事件与落库顺序不变；图片不随批回灌（避免 base64 撑爆上下文）。
+    async fn run_readonly_batch(&self, st: &mut Ledger, fcs: &[FunctionCall], ok_any: &mut bool) {
+        let ws = self.mcp_workspace().await;
+        let timeout = std::time::Duration::from_secs(TOOL_TIMEOUT_DEFAULT);
+        for fc in fcs {
+            let args: Value = crate::agent::plan::parse_json_lenient(&fc.arguments).unwrap_or(Value::Null);
+            self.emit_tool_running(&fc.call_id, &fc.name, &args).await;
+        }
+        let futs = fcs.iter().map(|fc| {
+            let args: Value = crate::agent::plan::parse_json_lenient(&fc.arguments).unwrap_or(Value::Null);
+            let call_id = fc.call_id.clone();
+            let tool = fc.name.clone();
+            let session = self.session_id.clone();
+            let ws_ref = ws.as_deref();
+            async move {
+                self.ctx
+                    .registry
+                    .call(&call_id, &tool, args, timeout, &session, ws_ref)
+                    .await
+            }
+        });
+        let envs = futures_util::future::join_all(futs).await;
+        for (fc, mut env) in fcs.iter().zip(envs) {
+            let stripped = env.strip_inline_image_bodies();
+            if stripped > 0 {
+                env.content.push(crate::mcp::envelope::ContentPart::text(
+                    "〔并行读〕这条结果含图片，图片未随本轮回灌；需要看图请单独再 read 一次。".to_string(),
+                ));
+            }
+            let ok = !env.is_error;
+            st.tool_trace.push((fc.name.clone(), ok));
+            if ok {
+                *ok_any = true;
+            }
+            let out = serde_json::to_string(&env).unwrap_or_else(|_| {
+                env.content.iter().filter_map(|c| c.text.clone()).collect::<String>()
+            });
+            st.items.push(InputItem::function_call_output(&fc.call_id, &out));
+            let ij = serde_json::to_string(&st.items.last().unwrap()).unwrap_or_default();
+            let _ = crate::db::repos::insert_message(
+                &self.ctx.pool,
+                &self.session_id,
+                "tool",
+                &out,
+                Some(&ij),
+            )
+            .await;
+            self.emit_tool(&fc.call_id, &fc.name, &Value::Null, &env, ok).await;
         }
     }
 
@@ -1531,16 +1742,16 @@ impl Loop<'_> {
         );
         let timeout = std::time::Duration::from_secs(tsecs);
         // 工程根跟着会话走：配了 `${workspace}` 的 MCP server（如 uif_*）按会话工程根挑实例，
-        // 作用域不再靠工具名前缀区分。没有工作区时传 None，回落默认实例。
-        let ws = self.workspace_root().await;
-        let ws_str = ws.to_string_lossy().to_string();
+        // 作用域不再靠工具名前缀区分。**拿不到可用工程根就传 None**（绝不回落 Real 安装目录），
+        // 由注册层把 `--root=` 整条丢掉并给出可执行的提示。
+        let ws = self.mcp_workspace().await;
         let call_fut = self.ctx.registry.call(
             &call_id,
             &tool,
             args.clone(),
             timeout,
             &self.session_id,
-            Some(ws_str.as_str()),
+            ws.as_deref(),
         );
         // running 先上屏，再挂 4s 心跳竞速（长任务 UI 有 elapsed 跳动；select 命中即 drop）
         self.emit_tool_running(&call_id, &tool, &args).await;
@@ -1590,7 +1801,7 @@ impl Loop<'_> {
                                 args.clone(),
                                 timeout,
                                 &self.session_id,
-                                Some(ws_str.as_str()),
+                                ws.as_deref(),
                             )
                             .await;
                         ok = !env.is_error;
@@ -1641,6 +1852,24 @@ impl Loop<'_> {
                     let _ = crate::db::repos::set_session_workspace(&self.ctx.pool, &self.session_id, cwd).await;
                     tracing::info!(session = %self.session_id, from = %cur, to = %cwd, "会话工作区已按真实 cwd 校准");
                 }
+            }
+        }
+        // 动作/检索也算探索进展（按工具+参数签名去重）：纯 GUI / 检索型任务没有 run/read 新文件
+        // 时，每一轮都是真动作——以前这里不记账，computer 刷 8 轮就被判「零进展」进只读收窄，
+        // 把接下来的 run/write 直接拦死（实测「微信文章全选复制后读出落盘」任务 07:48 被误杀）。
+        if ok
+            && matches!(
+                tool.as_str(),
+                "computer" | "list" | "search" | "web_fetch" | "web_search"
+            )
+        {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&tool, &mut h);
+            std::hash::Hash::hash(&fc.arguments, &mut h);
+            let sig = std::hash::Hasher::finish(&h);
+            if st.action_sigs.get(&tool).copied() != Some(sig) {
+                st.action_sigs.insert(tool.clone(), sig);
+                st.last_explore_round = st.rounds;
             }
         }
         // 事实账本：改过哪些文件（只记录，不判定）
@@ -1967,21 +2196,36 @@ impl Loop<'_> {
             .get("reason")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        self.emit(
-            crate::sse::EV_TOOL,
-            json!({
-                "tools": [{
-                    "name": name, "args": args, "path": path,
-                    "status": status, "duration_ms": env.duration_ms,
-                    "action": action,
-                    "result_summary": summary,
-                    "step_id": call_id,
-                    "reason": reason,
-                    "exit_code": if ok { 0 } else { 1 },
-                }],
-            }),
-        )
-        .await;
+        // 过程可见：这一步读到的图（read 图片 / computer 截屏）、脚本切图/裁剪出的图
+        // 一律列进事件（只给本地路径，不塞 base64），前端工具卡据此出缩略图与图集。
+        let mut img_texts: Vec<String> = vec![summary.clone()];
+        for c in &env.content {
+            if let Some(t) = &c.text {
+                img_texts.push(t.clone());
+            }
+        }
+        let mut img_bases: Vec<std::path::PathBuf> = vec![self.workspace_root().await];
+        for k in ["workdir", "cwd"] {
+            if let Some(s) = args.get(k).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                img_bases.push(std::path::PathBuf::from(s));
+            }
+        }
+        let images = crate::sse::tool_images::collect_images(args, &img_texts, &img_bases);
+        let mut payload = json!({
+            "tools": [{
+                "name": name, "args": args, "path": path,
+                "status": status, "duration_ms": env.duration_ms,
+                "action": action,
+                "result_summary": summary,
+                "step_id": call_id,
+                "reason": reason,
+                "exit_code": if ok { 0 } else { 1 },
+            }],
+        });
+        if !images.is_empty() {
+            payload["tools"][0]["images"] = Value::Array(images);
+        }
+        self.emit(crate::sse::EV_TOOL, payload).await;
     }
 
     /// 会话工作区根（会话库有值且可达 → 用它；否则回落项目根）。
@@ -1993,6 +2237,34 @@ impl Loop<'_> {
         ws.map(std::path::PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(crate::tools::fs_read::project_root)
+    }
+
+    /// 按工程根起实例的 MCP server 用的工程根：**只认"可用工作区"**，拿不到就是 `None`。
+    ///
+    /// 与 `workspace_root` 的关键差别：这里**绝不回落** `project_root()`。回落值通常是 Real
+    /// 自己的安装目录（后端从 `D:\Real` 启动），把它当工程根通过 `--root=` 塞给外部 MCP，
+    /// 那台 MCP 就会以 `root=D:\Real` 起来、然后拒绝改用户真正要改的工程 —— 历史事故：
+    /// 模型收到"路径越界"，转而去 `run` + python 脚本改文件，接连出转义事故。
+    /// `None` 的语义是交给 `expand_args` 把整条 `--root=` 丢掉，由注册层显式报错，不猜。
+    async fn mcp_workspace(&self) -> Option<String> {
+        let ws = crate::db::repos::get_session_workspace(&self.ctx.pool, &self.session_id)
+            .await
+            .ok()
+            .flatten()?;
+        if crate::agent::memory::project_registry::is_usable_workspace(&ws) {
+            return Some(ws);
+        }
+        // 同一脏值只喊一次（每轮工具调用都取一次工程根，别刷满日志）
+        static LAST_BAD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let mut g = LAST_BAD.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_deref() != Some(ws.as_str()) {
+            tracing::warn!(
+                session = %self.session_id, workspace = %ws,
+                "会话工作区不可用（不存在 / 任务附件暂存目录），本轮不向 MCP 传工程根"
+            );
+            *g = Some(ws);
+        }
+        None
     }
 
     /// 状态镜像：纯事实零判定；行动卡壳提前镜像 + 每 10 轮常规镜像（三账摘要）。

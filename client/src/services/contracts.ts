@@ -11,6 +11,157 @@ export interface Session {
   /** Task area tag: the backend infers it from the round's changed paths, once, so it
    *  cannot drift. */
   area?: string | null;
+  /** Bound agent id; empty = the default persona (byte-identical to pre-0021 behaviour). */
+  agent_id?: string;
+  /** Kanban column: todo | doing | done | blocked | archive. Separate from `status`,
+   *  which is "is it running right now" — the two must never be conflated. */
+  board?: string;
+  /** 本会话的记忆共享覆盖（'shared' | 'session'）；absent = 跟随设置面板的全局默认 */
+  memory_scope?: 'shared' | 'session' | string;
+}
+
+/** 房间成员（协作层 P2）。`agent_id` 是身份主键，`name` 是卡上的名字。 */
+export interface Participant {
+  agent_id: string;
+  name: string;
+  role: string;
+  avatar: string;
+  enabled: boolean;
+}
+
+/** ── 工作台层（P1）── */
+export interface LedgerTotals {
+  cost_yuan: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+}
+
+export interface BoardCard {
+  id: string;
+  title: string;
+  area?: string | null;
+  status: SessionStatus | string;
+  agent_id: string;
+  model?: string | null;
+  updated_at: string;
+}
+
+export interface HistoryEntry {
+  session_id: string;
+  title?: string | null;
+  seq: number;
+  answer_digest: string;
+  cost_yuan: number;
+  agent_id: string;
+  created_at: string;
+}
+
+export interface WorkspaceOverview {
+  today: {
+    tasks_touched: number;
+    running: number;
+    blocked: number;
+    open: number;
+    next_scheduled: { name: string; at: string } | null;
+  };
+  board: Record<string, BoardCard[]>;
+  ledger: {
+    today: LedgerTotals;
+    week: LedgerTotals;
+    by_agent: { agent_id: string; cost_yuan: number; turns: number }[];
+  };
+  history: HistoryEntry[];
+  growth?: { pending: GrowthCandidate[]; recent_adopted: GrowthCandidate[] };
+}
+
+/** 一条候选经验：复盘产出、落盘待审。`status` 只会是 pending / adopted / rejected。 */
+export interface GrowthCandidate {
+  id: number;
+  session_id: string;
+  agent_id: string;
+  /** skill=做法 / memory=结论 / rule=口径（写进卡的「我的口径」） */
+  kind: 'skill' | 'memory' | 'rule' | string;
+  name: string;
+  category: string;
+  summary: string;
+  evidence: string;
+  body: string;
+  merge_into: string;
+  status: 'pending' | 'adopted' | 'rejected' | string;
+  created_at: string;
+  decided_at: string;
+  adopted_ref: string;
+}
+
+/** 上下文占比的一段（字节与占比都是实数，来自真正发出去的那一帧）。 */
+export interface ContextSegment {
+  key: 'shared_prefix' | 'tools' | 'history' | 'tool_output' | 'reasoning' | 'call_defs' | string;
+  bytes: number;
+  share: number;
+}
+
+export interface ContextUsage {
+  latest: { at: string; total_bytes: number; segments: ContextSegment[] } | null;
+  series: { at: string; total_bytes: number; segments: ContextSegment[] }[];
+  usage: { input?: number | null; cached?: number | null; output?: number | null } | null;
+  context_window: number | null;
+  model: string | null;
+}
+
+export interface CardVersion {
+  stamp: string;
+  bytes: number;
+  file: string;
+}
+
+/** 「像你几分」：已固化的成分，全是实数，不造总分。 */
+export interface GrowthProfile {
+  adopted: Record<string, number>;
+  pending: number;
+  rejected: number;
+  agents: {
+    id: string;
+    name: string;
+    enabled: boolean;
+    rules: number;
+    voice: number;
+    card_chars: number;
+  }[];
+  memories: { agent: number };
+  skills: { total: number; enabled: number };
+  prefix: { bytes: number; total: number; share: number } | null;
+}
+
+/** One agent as listed by the backend. `card_stale` means AGENT.md was hand-edited after the
+ *  index was written — the file wins, and the UI says so. */
+export interface Agent {
+  id: string;
+  name: string;
+  role: string;
+  avatar: string;
+  /** Empty = follow the global model setting. */
+  model: string;
+  enabled: boolean;
+  card_stale: boolean;
+  last_active_at: string;
+  created_at: string;
+}
+
+export interface AgentCardParsed {
+  name: string;
+  role: string;
+  avatar: string;
+  model: string;
+  skills: string[];
+}
+
+export interface AgentCardDoc {
+  raw: string;
+  card: AgentCardParsed | null;
+  /** Human-readable parse error; non-null means the saved file does not parse. */
+  error: string | null;
 }
 
 export type SessionStatus =
@@ -113,6 +264,8 @@ export interface PlanRow {
 }
 
 export type SseEventKind =
+  | 'room.turn'   // {agent_id, name, round, reason} —— 房间：这一棒轮到谁（在回答之前发）
+  | 'room.stop'   // {rounds, budget, why, spent_today, daily_limit} —— 这一局收口
   | 'reasoning'
   | 'message'
   | 'tool'        // {tools:[{step_id,name,args,path,status,duration_ms,result_summary,reason,exit_code}]}
@@ -163,16 +316,57 @@ export interface SessionDetail {
   events_has_earlier?: boolean;
 }
 
+/** Price tier of one model (RMB per million tokens); absent when the model has no price entry. */
+export interface ModelPriceInfo {
+  input_miss: number;
+  input_cached: number;
+  output: number;
+  /** Flat pricing: the peak/off-peak multiplier does not apply. */
+  flat?: boolean;
+}
+
 export interface ModelLabel {
   id: string;
   label: string;
+  /** 一句话简介（悬停卡标题下那行灰字）；缺省 = 不显示 */
+  desc?: string | null;
+  /** 上下文窗口（token）；缺省/0 = 未知 */
+  ctx?: number;
+  /** 最大输出（token）；缺省/0 = 未知 */
+  max_output?: number;
+  /** 计价档位；缺省 = 未登记价格 */
+  price?: ModelPriceInfo;
 }
 
 export interface ProviderInfo {
   id: string;
   name: string;
   base_url: string;
+  /** 原生多模态（可看图） */
+  vision?: boolean;
+  /** 该厂商凭据可喂 web_search 工具 */
+  web_search?: boolean;
+  /** 思考参数怪癖：none / glm_always_on */
+  thinking?: string;
+  /** 上游协议：chat_completions / responses */
+  protocol?: string;
   models: ModelLabel[];
+}
+
+/** 峰谷时段表：前后端同一套规则（北京时间、周末/节假日不计高峰）。 */
+export interface PeakSchedule {
+  enabled: boolean;
+  multiplier: number;
+  windows: Array<{ start: string; end: string }>;
+  weekends_off: boolean;
+  holidays: string[];
+}
+
+/** 此刻的峰谷状态（后端 pricing::is_peak_hour + current_multiplier）。 */
+export interface PricingNow {
+  peak: boolean;
+  multiplier: number;
+  schedule?: PeakSchedule;
 }
 
 /**
@@ -212,12 +406,17 @@ export interface Settings {
   default_system_prompt: string;
   thinking_mode: string;
   thinking_effort: string;
+  model_efforts?: Record<string, string>;
+  computer_use?: boolean;
+  computer_use_mode?: 'background' | 'drive';
   /** Memory scope: shared = across sessions in one workspace; session = this task only. */
   memory_scope?: string;
   models: string[];
   model_labels?: ModelLabel[];
   providers?: ProviderInfo[];
   provider_has_key?: Record<string, boolean>;
+  /** 此刻是否高峰价、乘几倍（一口价模型不吃倍率） */
+  pricing_now?: PricingNow;
   max_rounds?: number;
   compact_trigger?: number;
   compact_keep_raw?: number;
@@ -258,6 +457,9 @@ export interface SettingsUpdate {
   default_system_prompt?: string;
   thinking_mode?: string;
   thinking_effort?: string;
+  model_effort?: { model: string; effort: string };
+  computer_use?: boolean;
+  computer_use_mode?: 'background' | 'drive';
   /** Memory scope: shared (per workspace) or session (this task only). */
   memory_scope?: string;
   /**

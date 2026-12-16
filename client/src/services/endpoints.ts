@@ -13,6 +13,10 @@ export const EP = {
     detail: (id: string, withEvents = false) =>
       `/api/sessions/${id}?skeleton=true&events=${withEvents ? 1 : 0}`,
     patch: (id: string) => `/api/sessions/${id}`,
+    board: (id: string) => `/api/sessions/${id}/board`,
+    participants: (id: string) => `/api/sessions/${id}/participants`,
+    participant: (id: string, agentId: string) =>
+      `/api/sessions/${id}/participants/${encodeURIComponent(agentId)}`,
     remove: (id: string) => `/api/sessions/${id}`,
     thinking: (id: string, from: number, to: number) =>
       `/api/sessions/${id}/thinking?from=${from}&to=${to}`,
@@ -63,10 +67,44 @@ export const EP = {
     stats: (workspace = '') => `/api/memory/stats${ws(workspace)}`,
   },
 
+  /** 项目进度卡（交接班）：按会话取工作区，不接受前端指定路径。 */
+  cognition: {
+    get: (sessionId: string) => `/api/cognition?session_id=${encodeURIComponent(sessionId)}`,
+    put: () => '/api/cognition',
+    rebase: () => '/api/cognition/rebase',
+  },
+
   mcp: {
     list: () => '/api/mcp/servers',
     save: () => '/api/mcp/servers',
     apply: () => '/api/mcp/servers/apply',
+  },
+
+  /** Agent 身份层（0021）：卡是真相源，enabled 只是运行开关。 */
+  agents: {
+    list: () => '/api/agents',
+    create: () => '/api/agents',
+    remove: (id: string) => `/api/agents/${encodeURIComponent(id)}`,
+    card: (id: string) => `/api/agents/${encodeURIComponent(id)}/card`,
+    enabled: (id: string) => `/api/agents/${encodeURIComponent(id)}/enabled`,
+    history: (id: string) => `/api/agents/${encodeURIComponent(id)}/history`,
+    historyItem: (id: string, stamp: string) =>
+      `/api/agents/${encodeURIComponent(id)}/history/${encodeURIComponent(stamp)}`,
+  },
+
+  /** 工作台层（P1）：一次聚合（今日 / 看板 / 账本 / 历史）+ 看板拖拽。 */
+  workspace: {
+    overview: () => '/api/workspace/overview',
+  },
+
+  /** 养成层（P4）：候选经验（人点头才落库）+ 上下文占比（真实帧统计）。 */
+  growth: {
+    pending: () => '/api/evolution/pending',
+    session: (id: string) => `/api/sessions/${id}/evolution`,
+    adopt: (id: number) => `/api/evolution/${id}/adopt`,
+    reject: (id: number) => `/api/evolution/${id}/reject`,
+    contextUsage: (id: string) => `/api/sessions/${id}/context-usage`,
+    profile: () => '/api/growth/profile',
   },
 
   schedule: {

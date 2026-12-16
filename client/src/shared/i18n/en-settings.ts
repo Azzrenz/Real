@@ -40,7 +40,12 @@ export const enSettings: Record<string, string> = {
   '运行模式': 'Run mode',
   'real（真实调用）': 'real (live calls)',
   'mock（演示）': 'mock (demo)',
-  '当前模型': 'Current model',
+  '默认模型': 'Default model',
+  '新任务默认': 'Default for new tasks',
+  '只影响之后新建的任务；已有任务各用各的（见下方说明）。':
+    'Applies to tasks you create from now on; existing tasks keep their own model (see below).',
+  '当前任务实际使用 {name}；在输入框左下角切换模型只改这个任务。':
+    'This task is using {name}; switching the chip at the bottom-left of the composer only changes this task.',
   '可选模型': 'Available models',
   '{n} 个': '{n}',
   '已配置（{masked}）': 'Configured ({masked})',
@@ -120,6 +125,7 @@ export const enSettings: Record<string, string> = {
   // ── Right dock ───────────────────────────────────────────────────────
   '打开右侧栏': 'Open side panel',
   '无法在右侧栏打开：{err}': 'Could not open it in the side panel: {err}',
+  '无法在结果区打开：{err}': 'Could not open it in the results panel: {err}',
   侧栏: 'Side panel',
   '与主窗口分离': 'Detach from the main window',
   '吸附到主窗口': 'Snap to the main window',

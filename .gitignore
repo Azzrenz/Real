@@ -10,6 +10,9 @@
 # 用 target/ 而不是 /target：匹配**任意层级**的 target。
 # （history：早期写 /target 只匹配根目录，server/target 漏网，13 GB 编译产物曾误入 git）
 target/
+# 验证专用构建目录（2026-12-16：target-verify/ 曾以 6.9GB 编译产物出现在未跟踪列表里；
+# `target/` 只匹配名为 target 的目录，不覆盖它）
+target-verify/
 **/*.rs.bk
 
 node_modules/

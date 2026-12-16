@@ -1,20 +1,27 @@
 //! 路由装配
 
+pub mod agents;
 pub mod auth;
 pub mod auth_guard;
 pub mod chat;
+pub mod cognition;
+pub mod screenshot;
+pub mod experience;
 pub mod feedback;
+pub mod growth;
 pub mod health;
 pub mod mcp;
 pub mod memory;
 pub mod origin_guard;
 pub mod reveal;
+pub mod rooms;
 pub mod schedule;
 pub mod self_improve;
 pub mod sessions;
 pub mod settings;
 pub mod skills;
 pub mod web;
+pub mod workspace;
 
 use crate::state::AppState;
 use axum::extract::DefaultBodyLimit;
@@ -70,14 +77,50 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/interject", post(sessions::interject))
         .route("/api/sessions/{id}/interjections", get(sessions::interjections))
+        // 协作层（P2）：房间成员（谁在房里）与看板（谁先说话由 speaker.rs 算）
+        .route("/api/sessions/{id}/participants", get(rooms::list).post(rooms::add))
+        .route("/api/sessions/{id}/participants/{agent_id}", delete(rooms::remove))
+        // 工作台层（P1）：一次聚合取全（今日/看板/账本/历史），另有看板拖拽
+        .route("/api/workspace/overview", get(workspace::overview))
+        .route("/api/sessions/{id}/board", post(workspace::set_board))
+        // 养成层（P4）：候选经验落盘待审、人点头才落库；上下文占比用真实帧统计
+        .route("/api/sessions/{id}/evolution", get(growth::list_session))
+        .route("/api/evolution/pending", get(growth::list_pending))
+        .route("/api/evolution/{id}/adopt", post(growth::adopt))
+        .route("/api/evolution/{id}/reject", post(growth::reject))
+        .route("/api/growth/profile", get(growth::profile))
+        .route("/api/sessions/{id}/context-usage", get(growth::context_usage))
+        // Agent 身份层（0021）：卡是真相源（改卡即改人格），enabled 只是运行开关
+        .route("/api/agents", get(agents::list).post(agents::create))
+        .route("/api/agents/{id}", delete(agents::delete))
+        .route("/api/agents/{id}/card", get(agents::get_card).put(agents::put_card))
+        .route("/api/agents/{id}/history", get(agents::history))
+        .route("/api/agents/{id}/history/{stamp}", get(agents::history_item))
+        // 学你（P4.5）：语料直接写卡；从聊天里提炼的规矩落成待点头候选
+        .route("/api/agents/{id}/voice", post(agents::append_voice))
+        .route("/api/agents/{id}/distill", post(agents::distill))
+        .route("/api/agents/{id}/enabled", post(agents::toggle))
         .route("/api/skills", get(skills::list_skills).post(skills::create_skill))
         .route("/api/skills/{name}", delete(skills::delete_skill))
         .route("/api/skills/{name}/rename", post(skills::rename_skill))
         .route("/api/skills/absorb", post(skills::absorb_candidate))
+        // 技能市场（P3）：索引只读、安装要校验和 + 权限确认、启停只改状态
+        .route("/api/skills/market", get(skills::market_index))
+        // 界面选了本地包：先只审不装（权限 + 校验和），用户确认后才走 install
+        .route("/api/skills/inspect-local", post(skills::inspect_local))
+        .route("/api/skills/install", post(skills::install_skill))
+        .route("/api/skills/{name}/enabled", post(skills::set_skill_enabled))
         .route("/api/skills/{name}/open", post(skills::open_skill_dir))
         .route("/api/reveal", post(reveal::reveal_path))
         .route("/api/skills/{name}/raw", get(skills::skill_raw))
+        // 项目进度卡（交接班）：按会话取工作区，不接前端传来的任意路径
+        .route("/api/cognition", get(cognition::get).put(cognition::put))
+        .route("/api/cognition/rebase", post(cognition::rebase))
+        .route("/api/screenshot", post(screenshot::capture))
+        .route("/api/experience", get(experience::get).put(experience::put))
         .route("/api/sessions/{id}/thinking", get(sessions::thinking))
+        .route("/api/sessions/{id}/memory_scope", post(sessions::set_memory_scope))
+        .route("/api/sessions/{id}/todos", get(sessions::todos_get).put(sessions::todos_put))
         .route("/api/sessions/{id}/events/before", get(sessions::events_before))
         .route("/api/sessions/{id}/cancel", post(chat::cancel))
         .route("/api/sessions/{id}/confirm", post(chat::confirm))

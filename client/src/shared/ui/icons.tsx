@@ -38,6 +38,7 @@ export type IconName =
   | 'swap'
   | 'wallet'
   | 'external'
+  | 'mic'
   | 'thumb-down'
   | 'thumb-up'
   | 'alert'
@@ -241,6 +242,14 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
       <polyline points="15 3 21 3 21 9" />
       <line x1="10" y1="14" x2="21" y2="3" />
+    </>
+  ),
+  mic: (
+    <>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <line x1="12" y1="18" x2="12" y2="21" />
+      <line x1="8.5" y1="21" x2="15.5" y2="21" />
     </>
   ),
   list: (

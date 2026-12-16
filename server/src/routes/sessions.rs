@@ -17,6 +17,9 @@ pub struct CreateSessionReq {
     /// (可选)显式绑定工作区；缺省回退 settings default_workspace
     #[serde(default)]
     pub workspace: String,
+    /// (可选)绑定哪个 Agent；空 = 默认人格（与 0021 之前的行为逐字节一致）
+    #[serde(default)]
+    pub agent_id: String,
 }
 
 /// reasoning 事件历史回放聚合（适配增量协议）
@@ -111,34 +114,17 @@ pub async fn interject(
             "mode 仅支持 append（追加）/interrupt（停下换活）".into(),
         ));
     }
-    // 会话原生插话（对齐平台体验）：插话同时落一条真实用户消息——
-    let item_json = json!({
-        "type": "message",
-        "role": "user",
-        "interjection": true,
-        "content": [{"type": "input_text", "text": text.clone()}],
-    });
-    let running = repos::get_session(&state.pool, &id)
-        .await?
-        .map(|s| s.status != "done")
-        .unwrap_or(false);
-    let msg_id = if running {
-        None
-    } else {
-        let msg = repos::insert_message(
-            &state.pool,
-            &id,
-            "user",
-            &text,
-            Some(&serde_json::to_string(&item_json).unwrap()),
-        )
-        .await?;
-        Some(msg.id)
-    };
-    // interjection 行带 message_id 关联（cancel 时据此作废消息，防新轮历史重建死而复生）
-    repos::insert_interjection(&state.pool, &id, &text, &req.mode, msg_id.as_deref()).await?;
+    // 任务其实已经结束（前端还停在 busy 上、或 status 是 planning/blocked 等非 done 终态）：
+    // 插话队列没有 workflow 去消费，写进去只会等到下次发新消息时被当「过期插话」作废。
+    // 明确回 running=false，让客户端把这句话当普通新消息发出去、开新一轮。
+    if !state.has_active_run(&id) {
+        return Ok(Json(json!({"ok": true, "running": false, "queued": 0})));
+    }
+    // 插话先入队（pending）；真正注入时由 workflow 排空、落 messages 行并回填 message_id
+    // （那条消息带 interjection 标记；取消时由 cancel_pending_interjections 一并作废）。
+    repos::insert_interjection(&state.pool, &id, &text, &req.mode, None).await?;
     let queued = repos::count_pending_interjections(&state.pool, &id).await?;
-    Ok(Json(json!({"ok": true, "queued": queued})))
+    Ok(Json(json!({"ok": true, "running": true, "queued": queued})))
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,7 +154,16 @@ pub async fn create(
         req.system_prompt.clone()
     };
     // （删外部验收）：会话不再携带验收命令——验收由模型自己跑、自己判。
-    let session = repos::create_session(&state.pool, &req.title, &system_prompt).await?;
+    let mut session = repos::create_session(&state.pool, &req.title, &system_prompt).await?;
+    // 新任务从「最近一次选择」的模型起步（C 方案）：它只是这一行的初值，不是全局默认。
+    // 没有记录（首次使用）就留 NULL —— 继续跟随 settings.model 这个默认值。
+    if let Ok(Some(recent)) = repos::get_setting(&state.pool, "recent_model").await {
+        let recent = recent.trim().to_string();
+        if !recent.is_empty() {
+            repos::set_session_model(&state.pool, &session.id, Some(recent.as_str())).await?;
+            session.model = Some(recent);
+        }
+    }
     let mut ws = req.workspace.trim().to_string();
     if ws.is_empty() {
         ws = repos::get_setting(&state.pool, "default_workspace")
@@ -180,6 +175,19 @@ pub async fn create(
     if !ws.is_empty() {
         let _ = repos::set_session_workspace(&state.pool, &session.id, ws.trim()).await;
     }
+    // Agent 绑定：只认已登记的 id（写错不静默忽略——否则界面上会显示成"默认人格"，查起来最费劲）
+    let agent_id = req.agent_id.trim();
+    if !agent_id.is_empty() {
+        let row = repos::get_agent(&state.pool, agent_id)
+            .await?
+            .ok_or_else(|| AppError::Validation(format!("Agent `{agent_id}` 不存在")))?;
+        if row.enabled == 0 {
+            return Err(AppError::Validation(format!("Agent `{agent_id}` 已停用")));
+        }
+        repos::set_session_agent(&state.pool, &session.id, agent_id).await?;
+        let _ = repos::touch_agent_active(&state.pool, agent_id).await;
+        session.agent_id = agent_id.to_string();
+    }
     tracing::info!(session = %session.id, "会话已创建");
     Ok(Json(json!({"session": session})))
 }
@@ -189,6 +197,8 @@ pub async fn create(
 pub struct UpdateSessionReq {
     pub title: Option<String>,
     pub system_prompt: Option<String>,
+    /// 换 Agent（空串 = 解绑，回默认人格）
+    pub agent_id: Option<String>,
 }
 
 pub async fn update(
@@ -196,9 +206,9 @@ pub async fn update(
     Path(id): Path<String>,
     Json(req): Json<UpdateSessionReq>,
 ) -> AppResult<Json<Value>> {
-    if req.title.is_none() && req.system_prompt.is_none() {
+    if req.title.is_none() && req.system_prompt.is_none() && req.agent_id.is_none() {
         return Err(AppError::Validation(
-            "至少提供 title 或 system_prompt 之一".into(),
+            "至少提供 title / system_prompt / agent_id 之一".into(),
         ));
     }
     let title = req
@@ -207,16 +217,69 @@ pub async fn update(
         .map(|t| t.trim())
         .filter(|t| !t.is_empty());
     let sp = req.system_prompt.as_deref();
-    let updated = repos::update_session(&state.pool, &id, title, sp)
+    let mut updated = repos::update_session(&state.pool, &id, title, sp)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("会话 {id} 不存在")))?;
+    // 换 Agent：只认已启用的 id（空串 = 解绑）
+    if let Some(aid) = req.agent_id.as_deref() {
+        let aid = aid.trim();
+        if !aid.is_empty() {
+            let row = repos::get_agent(&state.pool, aid)
+                .await?
+                .ok_or_else(|| AppError::Validation(format!("Agent `{aid}` 不存在")))?;
+            if row.enabled == 0 {
+                return Err(AppError::Validation(format!("Agent `{aid}` 已停用")));
+            }
+        }
+        repos::set_session_agent(&state.pool, &id, aid).await?;
+        if !aid.is_empty() {
+            let _ = repos::touch_agent_active(&state.pool, aid).await;
+        }
+        // 重新取一次：`update_session` 里的 get 发生在绑定之前，直接返回会把**上一任**回给界面
+        // （表现为"换人后界面要刷新两次才对"，最难查的那种）。
+        updated = repos::get_session(&state.pool, &id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("会话 {id} 不存在")))?;
+    }
     tracing::info!(session = %id, title = ?title, "会话已更新");
     Ok(Json(json!({"session": updated})))
 }
 
 pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
     let sessions = repos::list_sessions(&state.pool).await?;
+    // 每会话的记忆共享覆盖（session_memory_scopes）：有覆盖才带出来，没有的字段缺省
+    let scopes = repos::session_memory_scopes(&state.pool).await;
+    let sessions: Vec<Value> = sessions
+        .into_iter()
+        .map(|s| {
+            let mut v = serde_json::to_value(&s).unwrap_or_else(|_| json!({}));
+            if let Some(m) = scopes.get(&s.id) {
+                v["memory_scope"] = json!(m);
+            }
+            v
+        })
+        .collect();
     Ok(Json(json!({"sessions": sessions})))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct MemoryScopeReq {
+    /// "shared" | "session" | ""（清除覆盖，回到跟随全局）
+    pub mode: String,
+}
+
+/// POST /api/sessions/{id}/memory_scope —— 会话列表右键「共享/不共享」。
+pub async fn set_memory_scope(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<MemoryScopeReq>,
+) -> AppResult<Json<Value>> {
+    let mode = req.mode.trim();
+    if !matches!(mode, "shared" | "session" | "") {
+        return Err(AppError::Validation("mode 必须是 shared / session / 空串".into()));
+    }
+    repos::set_session_memory_scope(&state.pool, &id, mode).await?;
+    Ok(Json(json!({ "ok": true, "mode": mode })))
 }
 
 /// 面板每批事件条数（首屏与"加载更早"共用）。
@@ -391,3 +454,30 @@ pub async fn delete(
 #[cfg(test)]
 #[path = "sessions_tests.rs"]
 mod sessions_tests;
+
+/// GET /api/sessions/{id}/todos —— 本次任务的待办清单（结果区「待办」页用）。
+pub async fn todos_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let items = crate::agent::todo::list(&state.pool, &id).await;
+    Ok(Json(json!({
+        "items": items,
+        "summary": crate::agent::todo::summary_line(&items),
+    })))
+}
+
+/// PUT /api/sessions/{id}/todos —— 用户在面板上勾选/修改（整表替换）。
+pub async fn todos_put(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(items): Json<Vec<crate::agent::todo::TodoItem>>,
+) -> AppResult<Json<Value>> {
+    crate::agent::todo::set(&state.pool, &id, items).await?;
+    let now = crate::agent::todo::list(&state.pool, &id).await;
+    Ok(Json(json!({
+        "ok": true,
+        "items": now,
+        "summary": crate::agent::todo::summary_line(&now),
+    })))
+}

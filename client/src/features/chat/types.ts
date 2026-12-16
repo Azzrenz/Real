@@ -28,13 +28,17 @@ export interface NarrationRow {
 export type ChatNode = ThinkRow | ToolCard | NarrationRow | UserBubbleRow | EvolutionCard;
 
 export interface EvoItem {
-  type: 'skill' | 'memory';
+  /** 候选账里的行号（P4 起才有；历史回放里的旧事件没有） */
+  id?: number;
+  /** skill=做法 / memory=结论 / rule=口径（写进卡的「我的口径」） */
+  type: 'skill' | 'memory' | 'rule';
   name: string;
   summary: string;
   evidence: string;
   category?: string;
   body?: string;
   merge_into?: string;
+  status?: 'pending' | 'adopted' | 'rejected';
 }
 export interface EvolutionCard {
   type: 'evo';
@@ -62,6 +66,8 @@ export interface Round {
   errorText?: string;
 
   notice?: string;
+  /** 房间：这一轮由谁发言（来自 `room.turn` 事件；单人任务为空） */
+  speaker?: { id: string; name: string };
   metrics: { runMs?: number };
   usage: LLMCall[];
   totals: {

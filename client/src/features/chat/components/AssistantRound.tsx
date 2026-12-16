@@ -1,8 +1,9 @@
 
-import { memo, useState, useEffect} from 'react';
+import { memo, useMemo, useState, useEffect, useRef } from 'react';
 import { Icon } from '../../../shared/ui/icons';
 import { DeepThinkRow } from '../../thinking/DeepThinkRow';
-import { ToolCardView } from '../../tools/components/ToolCard';import { useSettings } from '../../settings/store/settingsStore';
+import { ToolCardView } from '../../tools/components/ToolCard';
+import { useEffectiveModel, useSettings } from '../../settings/store/settingsStore';
 import type { ChatNode, Round, ThinkRow } from '../store/chatStore';
 import { fmtTime, fmtDuration, prettyModel } from '../../../shared/lib/format';
 import { useT } from '../../../shared/i18n';
@@ -19,9 +20,12 @@ import { ThinkRowView } from './ThinkRowLegacy';
 import { NarrationLine } from './NarrationLine';
 import { CostLine } from './CostLine';
 import { InlineArtifacts } from './InlineArtifacts';
+import { roundImageItems } from './RoundImages';
+import { InlineHtmlPreview } from './InlineHtmlPreview';
 import { isBalanceError, PayErrorCard } from './PayErrorCard';
 import { EvolutionCardView } from './EvolutionCardView';
 import { UserBubbleText } from './UserBubbleText';
+import { roundRunMs } from '../store/lib/live';
 
 export const AssistantRound = memo(function AssistantRound({
   round,
@@ -42,25 +46,107 @@ export const AssistantRound = memo(function AssistantRound({
   onRegen?: () => void;
 }) {
   const nodes: ChatNode[] = round.nodes ?? [];
-  const [actOk, setActOk] = useState<'like' | 'dislike' | 'copy' | null>(null);
-  const flashOk = (which: 'like' | 'dislike' | 'copy') => {
+  /** 本轮图片：工具卡缩略图与正文下方的图片区共用同一份（含排序）。 */
+  const imageItems = useMemo(() => roundImageItems(nodes), [nodes]);
+  // 技能沉淀/采纳卡（evo）不放进可折叠的过程体：展开才看得见会让「待点头」被埋掉。
+  // 固定渲染在回答之后（运行中也可见），过程体里只留思考/工具/旁白。
+  const evoNodes = useMemo(() => nodes.filter((n) => n.type === 'evo'), [nodes]);
+  const [actOk, setActOk] = useState<'like' | 'dislike' | 'copy' | 'copy-text' | null>(null);
+  const flashOk = (which: 'like' | 'dislike' | 'copy' | 'copy-text') => {
     setActOk(which);
     window.setTimeout(() => setActOk((a) => (a === which ? null : a)), 1400);
   };
   const doCopy = () => {
+    // 现有按钮复制的就是 Markdown 源（round.answer 原文）—— 贴到支持 Markdown 的地方用。
     void navigator.clipboard.writeText(round.answer ?? '').then(() => flashOk('copy'));
   };
-  const settingsModel = useSettings((s) => s.model);
+  const doCopyPlain = () => {
+    // 纯文本版：借浏览器渲染后的 innerText 去掉 ** ` # 链接语法等标记，
+    // 贴到微信/邮件等纯文本场合才干净。落不到 DOM 时退回原文，不让按钮点了没反应。
+    const el = document.querySelector(`.answer-block[data-seq="${round.seq}"]`);
+    const text = el?.textContent?.trim() || (round.answer ?? '');
+    void navigator.clipboard.writeText(text).then(() => flashOk('copy-text'));
+  };
+  // 这条回答下方的模型名 = **那一轮真实用的模型**，不是"现在用的是哪个"。
+  // 以前读的是当前会话模型，于是在同一会话里换一次模型，下面所有历史回答的名字
+  // 会一起改口 —— 数据没变，是标签张冠李戴。只有这一轮查不到记录（极少：轮次被
+  // 中断且从未收到 complete）才回落到当前模型。
+  const { model: currentModel } = useEffectiveModel();
   const t = useT();
   const modelLabels = useSettings((s) => s.modelLabels);
-  const currentModel = round.totals?.model || settingsModel;
+  const roundModel = round.totals?.model;
+  const shownModel = roundModel || currentModel;
  const aborted = round.status === 'cancelled' || round.status === 'error' || round.status === 'interrupted';
- // 手机上详细过程默认收起（点一行才铺开）；桌面维持原行为（仅异常轮默认展开）。
- const [showProcess, setShowProcess] = useState(aborted || !!compact);
+ // 手机上详细过程默认收起（点一行才铺开）；桌面：跑着的时候当然展开（下面就是活内容），
+ // 跑完的默认收起（异常轮展开）。「跑着时 showProcess=true」也是收尾折叠动画的起点 ——
+ // 结束时不会先瞬间切到收起再补动画，而是从当前高度逐帧收到 0。
+ const [showProcess, setShowProcess] = useState(
+   () => aborted || !!compact || (live === true && !compact),
+ );
   useEffect(() => {
     if (aborted) setShowProcess(true);
   }, [aborted]);
   const done = !live && !running;
+  // 收尾折叠：直播过程整块（思考/工具/旁白）在 done 的那一刻保持当前高度，等比逐帧收到 0，
+  // 下方回答钉在原屏幕位置不动（滚动层贴底同步消化每帧变矮），收完才卸载过程体。
+  const processBodyRef = useRef<HTMLDivElement>(null);
+  const processRafRef = useRef(0);
+  const prevDoneRef = useRef(done);
+  useEffect(() => {
+    const was = prevDoneRef.current;
+    prevDoneRef.current = done;
+    if (!done || was) return;
+    if (aborted) {
+      setShowProcess(true);
+      return;
+    }
+    if (compact || !showProcess) {
+      setShowProcess(false);
+      return;
+    }
+    const el = processBodyRef.current;
+    if (!el) {
+      setShowProcess(false);
+      return;
+    }
+    const h0 = el.offsetHeight;
+    const reduce =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || h0 < 2) {
+      setShowProcess(false);
+      return;
+    }
+    el.style.overflow = 'hidden';
+    el.style.height = `${h0}px`;
+    const frames = Math.min(40, Math.max(12, Math.round(h0 / 15)));
+    const dur = frames * 16.7;
+    const t0 = performance.now();
+    cancelAnimationFrame(processRafRef.current);
+    const step = (now: number) => {
+      const cur = processBodyRef.current;
+      if (!cur) {
+        processRafRef.current = 0;
+        return;
+      }
+      const t = Math.min(1, (now - t0) / dur);
+      const eased = t * t * (3 - 2 * t);
+      const h = h0 * (1 - eased);
+      cur.style.height = h > 0.5 ? `${h}px` : '0px';
+      if (t < 1) {
+        processRafRef.current = requestAnimationFrame(step);
+      } else {
+        processRafRef.current = 0;
+        cur.style.height = '';
+        cur.style.overflow = '';
+        setShowProcess(false);
+      }
+    };
+    processRafRef.current = requestAnimationFrame(step);
+    // 只跟 done 翻转走一次：showProcess/aborted 在翻的那帧取最新值即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [done]);
+  useEffect(() => () => cancelAnimationFrame(processRafRef.current), []);
   const toolCount = nodes.filter((n) => n.type === 'tool').length;
   const thinkCount = nodes.filter((n) => n.type === 'think').length;
   const hasAnswer = !!(round.answer && round.answer.trim());
@@ -69,7 +155,7 @@ export const AssistantRound = memo(function AssistantRound({
     : round.status === 'error' ? t('执行失败') : t('已完成');
   // Duration is stamped once, when the round ends (metrics.runMs). Rounds rebuilt from
   // stored messages carry no such value — showing nothing beats showing a fake 0.
-  const runMs = round.metrics?.runMs;
+  const runMs = roundRunMs(round);
   const metaParts = [
     toolCount > 0 ? t('{n} 个工具', { n: toolCount }) : '',
     thinkCount > 0 ? t('{n} 次思考', { n: thinkCount }) : '',
@@ -183,6 +269,7 @@ export const AssistantRound = memo(function AssistantRound({
                 tool={n}
                 repeatNo={repeatNo}
                 purposeOverride={purposeByToolIdx.get(i)}
+                images={imageItems}
               />
             );
           }
@@ -258,9 +345,7 @@ export const AssistantRound = memo(function AssistantRound({
               </div>
             );
           }
-          if (n.type === 'evo') {
-            return <EvolutionCardView key={`ev-${n.id}`} card={n} />;
-          }
+          if (n.type === 'evo') return null; // 见 evoNodes：渲染在回答之后，不进过程体
           return null;
         })}
       </>
@@ -277,7 +362,18 @@ export const AssistantRound = memo(function AssistantRound({
         <div className="done-process">
           <button
             className="done-process-head"
-            onClick={() => setShowProcess((v) => !v)}
+            onClick={() => {
+              if (processRafRef.current) {
+                cancelAnimationFrame(processRafRef.current);
+                processRafRef.current = 0;
+                const cur = processBodyRef.current;
+                if (cur) {
+                  cur.style.height = '';
+                  cur.style.overflow = '';
+                }
+              }
+              setShowProcess((v) => !v);
+            }}
             aria-expanded={showProcess}
             title={showProcess ? t('收起执行过程') : t('展开执行过程')}
           >
@@ -288,7 +384,7 @@ export const AssistantRound = memo(function AssistantRound({
             )}
           </button>
           {showProcess && (
-            <div className="done-process-body">
+            <div className="done-process-body" ref={processBodyRef}>
               {renderNodes()}
             </div>
           )}
@@ -312,7 +408,7 @@ export const AssistantRound = memo(function AssistantRound({
                 )}
               </button>
               {showProcess && (
-                <div className="done-process-body">
+                <div className="done-process-body" ref={processBodyRef}>
                   {renderNodes()}
                 </div>
               )}
@@ -334,19 +430,32 @@ export const AssistantRound = memo(function AssistantRound({
           )}
         </>
       )}
+      {/* 房间：这一轮是谁说的。单人任务没有 speaker，桌面路径一字不变。 */}
+      {round.speaker && (
+        <div className="round-speaker">
+          <span className="round-speaker-name">{round.speaker.name}</span>
+        </div>
+      )}
       {!live && round.errorText && isBalanceError(round.errorText) ? (
         <PayErrorCard message={round.errorText} />
       ) : (
         !live && round.answer && (
           <div
             className="answer-block prose"
+            data-seq={round.seq}
             onClick={handleProseClick}
             dangerouslySetInnerHTML={{ __html: enTermify(renderMarkdown(round.answer)) }}
           />
         )
       )}
+      {/* 本轮图片不另铺底部条：图只跟着它所属的那一步（工具行缩略图 / 详情画廊），
+          过程收起时随过程一起折进去，展开那一步才看得到。 */}
+      <InlineHtmlPreview nodes={round.nodes} live={live} />
       {/* 本轮产物：跟在正文之后、附注之前。位置就是"读完了，东西在这"。 */}
-      {!live && round.answer && <InlineArtifacts nodes={round.nodes} />}
+      {!live && round.answer && <InlineArtifacts nodes={round.nodes} roundId={String(round.seq)} />}
+      {evoNodes.map((n) => (
+        <EvolutionCardView key={`ev-${n.id}`} card={n} />
+      ))}
       {showFoot && (
         <div className="unit-foot">
           {round.answer && (
@@ -360,11 +469,27 @@ export const AssistantRound = memo(function AssistantRound({
                 <Icon name="copy" size={16} />
                 {actOk === 'copy' && <span className="act-ok-badge">{t('✓ 已复制')}</span>}
               </button>
+              <button
+                className={`answer-act${actOk === 'copy-text' ? ' ok' : ''}`}
+                onClick={doCopyPlain}
+                title={t('复制为纯文本（去掉 Markdown 标记）')}
+                aria-label={t('复制为纯文本')}
+              >
+                <Icon name="doc" size={16} />
+                {actOk === 'copy-text' && <span className="act-ok-badge">{t('✓ 已复制')}</span>}
+              </button>
               <span
                 className="unit-model"
-                title={t('当前模型 {name}', { name: prettyModel(currentModel, modelLabels) })}
+                title={
+                  roundModel && roundModel !== currentModel
+                    ? t('本轮使用 {used} · 当前 {name}', {
+                        name: prettyModel(currentModel, modelLabels),
+                        used: prettyModel(roundModel, modelLabels),
+                      })
+                    : t('本轮使用 {name}', { name: prettyModel(shownModel, modelLabels) })
+                }
               >
-                {prettyModel(currentModel, modelLabels)}
+                {prettyModel(shownModel, modelLabels)}
               </span>
               <span className="unit-time">{fmtTime(round.endedAt ?? round.startedAt)}</span>
             </div>

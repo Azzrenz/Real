@@ -6,6 +6,7 @@ import type { Settings as BackendSettings, SettingsUpdate, TestResult, ModelLabe
 import { prettyModel } from '../../../shared/lib/format';
 import { t } from '../../../shared/i18n';
 import { useSessionStore } from '../../sessions/store/sessionStore';
+import { useToastStore } from '../../../shared/store/toastStore';
 
 export type RealTheme = 'dark' | 'light';
 
@@ -28,6 +29,12 @@ interface SettingsState {
   defaultSystemPrompt: string;
   thinkingMode: string;
   thinkingEffort: string;
+  /** 按模型的思考强度覆盖（模型菜单里每个模型自己的那一档）：模型 id → low/high/max/none */
+  modelEfforts: Record<string, string>;
+  /** 电脑操作（CUA）总开关 */
+  computerUse: boolean;
+  /** 电脑操作模式：background=后台语义默认（不碰鼠标）；drive=接管（坐标 + 模拟键鼠） */
+  computerUseMode: 'background' | 'drive';
   /** Memory scope: shared = across sessions in one workspace; session = this task only. */
   memoryScope: string;
   sidebarCollapsed: boolean;
@@ -77,6 +84,11 @@ interface SettingsState {
   testConnection: () => Promise<void>;
   /** Switch model: with a sessionId only that session changes, otherwise the global default. */
   switchModel: (model: string, apiKey?: string, sessionId?: string) => Promise<void>;
+  /** 按模型保存思考强度覆盖；effort 传空串 = 清除（回落全局规则）。 */
+  setModelEffort: (model: string, effort: string) => Promise<void>;
+  /** 电脑操作总开关（写库，工具每次调用前读它）。 */
+  setComputerUse: (on: boolean) => Promise<void>;
+  setComputerUseMode: (m: 'background' | 'drive') => Promise<void>;
 }
 
 function tuningPatch(s: SettingsState, u: SettingsUpdate) {
@@ -144,6 +156,9 @@ export const useSettings = create<SettingsState>()(
       // Must equal the backend default (REAL_THINKING_EFFORT=low in server/src/config.rs):
       // any divergence here writes the wrong value into the DB the moment settings are saved.
       thinkingEffort: 'low',
+      modelEfforts: {},
+      computerUse: true,
+      computerUseMode: 'background',
       memoryScope: 'shared',
       sidebarCollapsed: true,
       autoApproveDanger: false,
@@ -197,6 +212,9 @@ export const useSettings = create<SettingsState>()(
             modelLabels: labelMap(s.model_labels),
             providers: s.providers || [],
             providerHasKey: (s.provider_has_key || {}) as Record<string, boolean>,
+            modelEfforts: s.model_efforts || {},
+            computerUse: s.computer_use !== false,
+            computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
             glmReady: !!s.has_glm_key,
             defaultSystemPrompt: s.default_system_prompt,
             thinkingMode: s.thinking_mode || 'auto',
@@ -216,7 +234,6 @@ export const useSettings = create<SettingsState>()(
         // Carry the current session along: the backend writes both the session row and the global
         // default. The composer's model chip reads the session level while this panel reads the
         // global one, so both layers have to be written for the two to stay in step.
-        const currentId = useSessionStore.getState().currentId;
         const payload: SettingsUpdate = {
           base_url: baseUrl,
           model,
@@ -225,7 +242,6 @@ export const useSettings = create<SettingsState>()(
           thinking_effort: thinkingEffort,
           memory_scope: memoryScope,
           ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
-          ...(currentId ? { session_id: currentId } : {}),
         };
         tuningPatch(get(), payload);
         set({ saving: true, savedMsg: null });
@@ -244,6 +260,9 @@ export const useSettings = create<SettingsState>()(
             defaultSystemPrompt: s.default_system_prompt,
             thinkingMode: s.thinking_mode || 'auto',
             thinkingEffort: s.thinking_effort || 'low',
+            modelEfforts: s.model_efforts || {},
+            computerUse: s.computer_use !== false,
+            computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
             memoryScope: s.memory_scope || 'shared',
             tuningDefaults: s.tuning_defaults ?? null,
             ...tuningBuffersFrom(s),
@@ -289,22 +308,25 @@ export const useSettings = create<SettingsState>()(
             ...(sessionId ? { session_id: sessionId } : {}),
           };
           const s = await settingsApi.put(payload);
+          // C 方案：带 session_id 的切换**只改这个任务**，全局默认原地不动。所以回写时
+          // 不能拿响应里的 model（那是默认值）当会话模型 —— 用用户点的那一个。
+          if (sessionId) useSessionStore.getState().setSessionModel(sessionId, model);
           set({
             backend: s,
             apiKey: '',
             mode: s.llm_mode,
-            // `model` here stays the GLOBAL default on purpose: a session-scoped switch
-            // must not move the value every other session falls back to. The chip shows
-            // the session's own model instead (see ModelPicker).
             model: s.model,
             baseUrl: s.base_url,
             models: s.models || [],
             modelLabels: labelMap(s.model_labels),
             providers: s.providers || [],
             providerHasKey: (s.provider_has_key || {}) as Record<string, boolean>,
+            modelEfforts: s.model_efforts || {},
+            computerUse: s.computer_use !== false,
+            computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
             glmReady: !!s.has_glm_key,
             savedMsg: t('已切换到 {name}（即时生效）', {
-              name: prettyModel(s.model, labelMap(s.model_labels)),
+              name: prettyModel(sessionId ? model : s.model, labelMap(s.model_labels)),
             }),
           });
         } catch (e) {
@@ -312,6 +334,38 @@ export const useSettings = create<SettingsState>()(
           throw e;
         } finally {
           set({ saving: false });
+        }
+      },
+      setModelEffort: async (model, effort) => {
+        try {
+          const s = await settingsApi.put({ model_effort: { model, effort } });
+          set({ backend: s, modelEfforts: s.model_efforts || {} });
+        } catch (e) {
+          useToastStore.getState().show(t('保存失败：{err}', { err: (e as Error).message }), 'error');
+          throw e;
+        }
+      },
+
+      setComputerUse: async (on) => {
+        try {
+          const s = await settingsApi.put({ computer_use: on });
+          set({ backend: s, computerUse: s.computer_use !== false });
+        } catch (e) {
+          useToastStore.getState().show(t('保存失败：{err}', { err: (e as Error).message }), 'error');
+          throw e;
+        }
+      },
+
+      setComputerUseMode: async (m) => {
+        try {
+          const s = await settingsApi.put({ computer_use_mode: m });
+          set({
+            backend: s,
+            computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
+          });
+        } catch (e) {
+          useToastStore.getState().show(t('保存失败：{err}', { err: (e as Error).message }), 'error');
+          throw e;
         }
       },
     }),
@@ -333,3 +387,25 @@ export const useSettings = create<SettingsState>()(
     },
   ),
 );
+
+/**
+ * 三处模型展示（设置面板 / 输入框 chip / 回答顶部）共用的唯一口径：
+ * 当前任务选过模型就用它，否则回落全局默认。改这一处，三处一起变。
+ */
+export function useEffectiveModel(): {
+  model: string;
+  globalModel: string;
+  sessionModel: string | null;
+  scoped: boolean;
+} {
+  const globalModel = useSettings((s) => s.model);
+  const sessionModel = useSessionStore((s) =>
+    s.currentId ? (s.sessions.find((x) => x.id === s.currentId)?.model ?? null) : null,
+  );
+  return {
+    model: sessionModel || globalModel,
+    globalModel,
+    sessionModel,
+    scoped: !!sessionModel,
+  };
+}

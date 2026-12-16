@@ -51,6 +51,31 @@ pub fn extract_keywords(text: &str) -> Vec<String> {
     out
 }
 
+/// 粗粒度匹配词（经验命中专用）：英文整词 + 中文**单字**（剔停用字）。
+/// 与 extract_keywords 的 3-gram 互补：3-gram 对换说法很脆（"逐个写文件" vs
+/// "创建多个小文件"没有公共 3-gram），单字能勾起同一件事；两边都用，字面精确
+/// 交给触发词/3-gram，语义近似交给单字交集。
+pub fn coarse_terms(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Ok(re) = regex::Regex::new(r"[A-Za-z_][A-Za-z0-9_]{2,}") {
+        for m in re.find_iter(text) {
+            let w = m.as_str().to_lowercase();
+            if !EN_STOP.contains(&w.as_str()) && !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
+    for c in text.chars() {
+        if ('\u{4e00}'..='\u{9fff}').contains(&c) && !ZH_STOP.contains(&c) {
+            let s = c.to_string();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
 /// 主题是否命中关键词（任一词出现在主题文本中）
 pub fn theme_matches(theme: &str, keywords: &[String]) -> bool {
     let t = theme.to_lowercase();

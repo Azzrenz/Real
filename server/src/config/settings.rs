@@ -20,6 +20,13 @@ pub struct RuntimeSettings {
     pub provider_keys: HashMap<String, String>,
     /// 厂商凭据档案：厂商 id → base_url（同上）
     pub provider_bases: HashMap<String, String>,
+    /// 按模型的思考强度偏好：模型 id → low/high/max/none（未设 = 跟随全局档位）
+    pub model_efforts: HashMap<String, String>,
+    /// 电脑操作（CUA）开关：截图 + 鼠标键盘。默认开；设置面板可关。
+    pub computer_use: bool,
+    /// 电脑操作模式：`background`（默认，后台语义通道：UIA 元素 + Pattern，不截屏/不碰鼠标/不抢焦点）
+    /// 或 `drive`（接管模式：允许截屏坐标点击与模拟键鼠，需显式切过来才生效）。
+    pub computer_use_mode: String,
 }
 
 impl RuntimeSettings {
@@ -34,6 +41,9 @@ impl RuntimeSettings {
             thinking_effort: cfg.thinking_effort.clone(),
             provider_keys: HashMap::new(),
             provider_bases: HashMap::new(),
+            model_efforts: HashMap::new(),
+            computer_use: true,
+            computer_use_mode: "background".into(),
         }
     }
 
@@ -68,6 +78,25 @@ impl RuntimeSettings {
                     } else {
                         tracing::warn!(value = %v, "thinking_effort 非法，回退 high");
                         self.thinking_effort = "high".into();
+                    }
+                }
+                "model_efforts" => {
+                    // 模型 id → 档位（low/high/max/none）。脏数据逐项丢弃，不整体回退。
+                    if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&v) {
+                        self.model_efforts = map
+                            .into_iter()
+                            .filter(|(_, e)| matches!(e.as_str(), "low" | "high" | "max" | "none"))
+                            .collect();
+                    }
+                }
+                "computer_use" => self.computer_use = v != "off",
+                "computer_use_mode" => {
+                    // 只接受契约值，脏数据回退后台默认；drive 必须显式设置
+                    if matches!(v.as_str(), "background" | "drive") {
+                        self.computer_use_mode = v;
+                    } else {
+                        tracing::warn!(value = %v, "computer_use_mode 非法，回退 background");
+                        self.computer_use_mode = "background".into();
                     }
                 }
                 _ => {
@@ -170,18 +199,20 @@ pub const DEF_MAX_OUTPUT_TOKENS: u32 = 65_536;
 /// 任务内瘦身起切线（字节）—— 同一任务里、比"最近 N 条工具输出"更早的那些，
 pub const DEF_TASK_STUB_MIN_BYTES: usize = 2_304;
 
-// ── spill（全文落盘）阈值：**设置面板「调优档位」可切的那两套值** ──────────
-// 出厂默认 = 极简那套（8,000 线，上下文最省）：一次都没设过时生效的就是它。
-// 平衡档用 16,000——2026-09-25 按 13 条 read 落盘采样（8,471–31,765，中位 ≈15.5K）定的。
-// 其余四项两档同值（40,000 / 200 / 120 / 8 MB），经复核未动。
+// ── spill（全文落盘）阈值：设置面板「调优档位」展示的那两套值 ──────────────
+// 2026-12-12 全链上移，理由是落盘样本本身：当天 `run` 溢出 8 次全在 4.2K–8.5K
+// （常规探测输出刚过线），每次都要多一轮回取，收益远不及代价。详见
+// `agent::history::govern` 模块里 `SPILL_THRESHOLD_CHARS` 的注释。
+// 链条：通用 20,000 < read 全文 32,000 < read lines 64,000；预览 head 1,200 + tail 800。
+// ⚠️ 调优页已锁定为只读，面板上「默认 / 平衡」两档只是展示，运行期只能靠 env 覆盖。
 /// read 全文（mode != lines）落盘线（字符，信封口径）
-pub const DEF_READ_SPILL_THRESHOLD_CHARS: usize = 8_000;
-/// read 精读（mode = lines）落盘线（≈1000 行）
-pub const DEF_READ_LINES_SPILL_THRESHOLD_CHARS: usize = 40_000;
+pub const DEF_READ_SPILL_THRESHOLD_CHARS: usize = 32_000;
+/// read 精读（mode = lines）落盘线（≈1600 行）
+pub const DEF_READ_LINES_SPILL_THRESHOLD_CHARS: usize = 64_000;
 /// 落盘预览保留的头部原文（字符）
-pub const DEF_SPILL_PREVIEW_HEAD_CHARS: usize = 200;
-/// 落盘预览保留的尾部原文（字符）
-pub const DEF_SPILL_PREVIEW_TAIL_CHARS: usize = 120;
+pub const DEF_SPILL_PREVIEW_HEAD_CHARS: usize = 1_200;
+/// 落盘预览保留的尾部原文（字符）—— 命令的结论与报错都在尾部，故给得比头部宽
+pub const DEF_SPILL_PREVIEW_TAIL_CHARS: usize = 800;
 /// 单个 spill 全文文件的字节硬上限
 pub const DEF_SPILL_MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -690,6 +721,34 @@ pub fn resolve_effort(mode: &str, configured: &str, user_input: &str) -> String 
             }
         },
     }
+}
+
+/// 按模型定档：该模型单独设过档位就用它（`off` 仍表示整轮不思考）；
+/// 没设过才回落全局规则。这是模型菜单里「思考强度」那一行的唯一判定口。
+pub fn resolve_effort_for(
+    model: &str,
+    mode: &str,
+    configured: &str,
+    user_input: &str,
+    model_efforts: &HashMap<String, String>,
+) -> String {
+    if mode == "off" {
+        return "none".into();
+    }
+    if let Some(e) = model_efforts.get(model) {
+        if matches!(e.as_str(), "low" | "high" | "max" | "none") {
+            return e.clone();
+        }
+    }
+    // 没单独设过：按**厂商官方默认档**来，不用我们自造的启发式 ——
+    // GLM-5.3-Flash 始终思考、官方推荐 reasoning_effort=max；DeepSeek V4.1-Flash 默认 high。
+    if model.starts_with("glm") {
+        return "max".into();
+    }
+    if model.starts_with("deepseek") {
+        return "high".into();
+    }
+    resolve_effort(mode, configured, user_input)
 }
 
 /// 掩码展示 API Key（绝不返回明文）

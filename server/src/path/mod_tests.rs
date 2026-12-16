@@ -96,8 +96,42 @@ mod tests {
     }
 
     #[test]
-    fn anchor_paths_collects_all_candidates_deduplicated() {
-        // （多路径语义·设计决定：）："对比 A 和 B"必须收集两个候选，不猜
+    fn anchor_keeps_cjk_name_intact() {
+        // 历史事故固化：附件 `…\attachments\20261108-UI规划-v1.md` 被"遇汉字即切"截成
+        // `…\attachments\20261108-UI`（幽灵目录），随后被当成会话工作区写库 →
+        // MCP 的 `--root` 全线错位。真实存在的路径一个字节都不许切。
+        let dir = std::env::temp_dir().join(format!("anchor_cjk_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("20261108-UI规划-v1.md");
+        std::fs::write(&file, "x").unwrap();
+        let f = file.to_string_lossy().to_string();
+        assert_eq!(cut_anchor(&f), f, "中文文件名必须原样保留");
+
+        // 目录名带汉字（`…\规划资料`）同理，且后接说明文字时按最长存在前缀取回
+        let cjk_dir = dir.join("规划资料");
+        std::fs::create_dir_all(&cjk_dir).unwrap();
+        let d = cjk_dir.to_string_lossy().to_string();
+        assert_eq!(
+            cut_anchor(&format!("{d} 里面找一下配置")),
+            d,
+            "应取回真实存在的含中文目录，而不是截到汉字前"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anchor_still_cuts_text_after_nonexistent_path() {
+        // 路径不存在时沿用旧语义：第一个非路径字符前截断（示例/占位文字不当真）
+        assert_eq!(
+            cut_anchor(r"D:\AI Doc\node-v26.5.0-win-x64 下的 BAT 脚本"),
+            r"D:\AI Doc\node-v26.5.0-win-x64"
+        );
+        // 路径不存在 + 尾随中文说明 → 仍然只留路径部分
+        assert_eq!(cut_anchor(r"D:\proj\a.rs 里加一行日志"), r"D:\proj\a.rs");
+    }
+
+    #[test]
+    fn anchor_paths_collects_all_candidates_deduplicated() {        // （多路径语义·设计决定：）："对比 A 和 B"必须收集两个候选，不猜
         let input = "对比 D:\\SampleProject 和 D:\\proj 两个项目的架构，D:\\SampleProject 是主项目。";
         let got = extract_anchor_paths(input);
         assert!(got.len() >= 2, "应收集全部候选: {got:?}");
