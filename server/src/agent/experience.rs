@@ -34,6 +34,9 @@ pub struct Experience {
     /// 用户标"这条没用/误导"的次数（useless > useful ⇒ 不再注入）。
     #[serde(default)]
     pub useless: u64,
+    /// 常驻规则：不靠触发词命中、不受冷却限制，之后每轮都直接注入（"零调用"）。
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 const KEY: &str = "experience_rules";
@@ -95,6 +98,7 @@ pub async fn add(
         parent: parent.map(|p| p.to_string()),
         useful: 0,
         useless: 0,
+        pinned: false,
     };
     rules.push(e.clone());
     if rules.len() > MAX_RULES {
@@ -132,6 +136,51 @@ pub async fn feedback(pool: &SqlitePool, id: &str, useful: bool) -> crate::error
     }
     save(pool, &rules).await?;
     Ok(true)
+}
+
+/// 设置 / 取消常驻：常驻规则每轮全文注入，不再等触发词命中。
+/// 返回是否找到了这条经验。
+pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> crate::error::AppResult<bool> {
+    let mut rules = load(pool).await;
+    let Some(r) = rules.iter_mut().find(|x| x.id == id) else {
+        return Ok(false);
+    };
+    if r.pinned != pinned {
+        r.pinned = pinned;
+        save(pool, &rules).await?;
+    }
+    Ok(true)
+}
+
+/// 本轮常驻（pinned）且未被负反馈压过的规则：按有效反馈、命中数排序，最多 `max` 条。
+/// 不累加 hits、不占冷却——常驻是每轮都在的规矩，不是"命中一次"。
+pub async fn pinned_for(pool: &SqlitePool, max: usize) -> Vec<Experience> {
+    let rules = load(pool).await;
+    let mut picked: Vec<Experience> = rules
+        .into_iter()
+        .filter(|r| r.pinned && !suppressed(r))
+        .collect();
+    picked.sort_by(|a, b| {
+        let na = a.useful as i64 - a.useless as i64;
+        let nb = b.useful as i64 - b.useless as i64;
+        nb.cmp(&na).then_with(|| b.hits.cmp(&a.hits))
+    });
+    picked.truncate(max);
+    picked
+}
+
+/// 常驻规则块（与「经验命中」分开：这是每轮必在的规矩，不是旁白提醒）。
+pub fn render_pinned(items: &[Experience]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from(
+        "【常驻经验 · 零调用】以下规矩每轮常驻生效（不是本轮新指令；和系统纪律同级，直接照办）：\n",
+    );
+    for e in items {
+        s.push_str(&format!("- {}\n", e.text));
+    }
+    s
 }
 
 /// 一条经验的命中强度（0 = 没命中）。强度分三档，见 HIT_* 常量。
@@ -196,7 +245,8 @@ pub async fn match_for(pool: &SqlitePool, input: &str, max: usize) -> Vec<Experi
     let mut matched: Vec<(usize, u8)> = Vec::new();
     for (i, r) in rules.iter().enumerate() {
         // 负反馈抑制：用户明确说没用的经验，不再往上下文里塞。
-        if suppressed(r) {
+        // 常驻（pinned）走 pinned_for 每轮单独注入，这里跳过避免同一条重复两遍。
+        if suppressed(r) || r.pinned {
             continue;
         }
         let s = score(r);
@@ -433,6 +483,7 @@ mod tests {
             parent: None,
             useful: 0,
             useless: 0,
+            pinned: false,
         }
     }
 

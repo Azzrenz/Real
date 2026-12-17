@@ -8,6 +8,7 @@ pub mod cognition;
 pub mod screenshot;
 pub mod experience;
 pub mod feedback;
+pub mod project_rules;
 pub mod growth;
 pub mod health;
 pub mod mcp;
@@ -120,6 +121,8 @@ pub fn router(state: AppState) -> Router {
         // 项目进度卡（交接班）：按会话取工作区，不接前端传来的任意路径
         .route("/api/cognition", get(cognition::get).put(cognition::put))
         .route("/api/cognition/rebase", post(cognition::rebase))
+        // 项目总纲（属于项目组的常驻流程/约定）：按会话工作区读写
+        .route("/api/project-rules", get(project_rules::get).put(project_rules::put))
         .route("/api/screenshot", post(screenshot::capture))
         .route("/api/experience", get(experience::get).put(experience::put))
         .route("/api/sessions/{id}/thinking", get(sessions::thinking))

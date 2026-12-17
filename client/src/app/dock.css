@@ -983,6 +983,7 @@
 .exp-mark { color: var(--faint); flex: none; }
 .exp-text { min-width: 0; flex: 1; word-break: break-word; }
 .exp-hits { flex: none; font-size: var(--fs-micro); color: var(--faint); }
+.exp-pin { flex: none; font-size: var(--fs-micro); color: var(--real); border: 1px solid var(--border-soft); border-radius: 999px; padding: 0 5px; line-height: 1.35; }
 .exp-add { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
 
 /* 文件页签横滚：箭头只在对应方向真有溢出时出现，拖拽/滚轮都可横移 */

@@ -188,6 +188,28 @@ pub async fn run_agent(
         let t = cap_inject(turn_hints, env_cap("REAL_TURN_HINTS_CAP", crate::agent::history::th::INJECT_TURN_HINTS_CHARS), "轮任务回灌");
         format!("{m}\n\n{t}")
     };
+    // 项目总纲（属于本项目组的常驻流程/约定）+ 常驻经验：**零调用**，每轮直接注入，
+    // 不等触发词、不需要模型去 read/调技能。放在记忆裁剪之后（不吃 6000 字记忆配额）并置顶。
+    {
+        let ws_rules = crate::db::repos::get_session_workspace(&ctx.pool, session_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut always = crate::agent::memory::project_rules::render_for_prompt(
+            &ws_rules,
+            crate::agent::memory::project_rules::INJECT_CHARS,
+        );
+        let pinned = crate::agent::experience::pinned_for(&ctx.pool, 12).await;
+        always.push_str(&crate::agent::experience::render_pinned(&pinned));
+        if !always.is_empty() {
+            memory_ctx = if memory_ctx.is_empty() {
+                always
+            } else {
+                format!("{always}\n{memory_ctx}")
+            };
+        }
+    }
     // 技能薄索引（0028）：只注入 name+description（目录扫描，薄）；用户以 /技能名 调用全文
     if let Ok(rd) = std::fs::read_dir(crate::routes::skills::skills_root()) {
         // 停用的技能不该出现在「可用技能」里 —— 那等于告诉模型它可用。

@@ -5,6 +5,8 @@ import { useChatStore } from '../../features/chat/store/chatStore';
 import { useSessionStore } from '../../features/sessions/store/sessionStore';
 import { Icon } from '../../shared/ui/icons';
 import { useToastStore } from '../../shared/store/toastStore';
+import { http } from '../../services/http';
+import { EP } from '../../services/endpoints';
 import { ExperiencePanel } from './ExperiencePanel';
 
 /**
@@ -27,6 +29,23 @@ export function ProjectPanel() {
   const [rulesText, setRulesText] = useState('');
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
+  // 项目总纲（<工作区>/.real/PROJECT.md）：属于项目组的常驻流程/约定，每轮自动注入。
+  const [rulesDoc, setRulesDoc] = useState('');
+  const [rulesSaved, setRulesSaved] = useState('');
+  const [rulesPath, setRulesPath] = useState('');
+  const [rulesSaving, setRulesSaving] = useState(false);
+
+  const loadRules = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const v = await http.get<{ path: string; text: string }>(EP.projectRules.get(sessionId));
+      setRulesDoc(v.text);
+      setRulesSaved(v.text);
+      setRulesPath(v.path);
+    } catch {
+      // 还没有工作区的会话读不到总纲：静默留空，不打断项目进度面板。
+    }
+  }, [sessionId]);
 
   const load = useCallback(async () => {
     if (!sessionId) return;
@@ -45,7 +64,8 @@ export function ProjectPanel() {
 
   useEffect(() => {
     void load();
-  }, [load, terminalSeq]);
+    void loadRules();
+  }, [load, loadRules, terminalSeq]);
 
   const dirty = useMemo(() => {
     if (!view) return false;
@@ -85,6 +105,27 @@ export function ProjectPanel() {
       useToastStore.getState().show((e as Error).message || t('保存失败'), 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const rulesDirty = rulesDoc !== rulesSaved;
+
+  const saveRules = async () => {
+    if (!sessionId || rulesSaving) return;
+    setRulesSaving(true);
+    try {
+      const v = await http.put<{ path: string; text: string }>(EP.projectRules.put(), {
+        session_id: sessionId,
+        text: rulesDoc,
+      });
+      setRulesDoc(v.text);
+      setRulesSaved(v.text);
+      setRulesPath(v.path);
+      useToastStore.getState().show(t('项目总纲已保存（之后在本项目里每轮自动注入）'), 'ok');
+    } catch (e) {
+      useToastStore.getState().show((e as Error).message || t('保存失败'), 'error');
+    } finally {
+      setRulesSaving(false);
     }
   };
 
@@ -174,6 +215,37 @@ export function ProjectPanel() {
           {saving ? t('保存中…') : t('保存')}
         </button>
         {dirty && <span className="cog-hint">{t('有改动未保存')}</span>}
+      </div>
+
+      <div className="panel-head">
+        <Icon name="target" size={13} />
+        <span className="panel-head-title">{t('项目总纲（常驻，每轮自动注入）')}</span>
+        <button
+          type="button"
+          className="cog-mini"
+          onClick={() => void loadRules()}
+          title={t('刷新')}
+          aria-label={t('刷新')}
+        >
+          <Icon name="refresh" size={12} />
+        </button>
+      </div>
+      {rulesPath && <p className="cog-path" title={rulesPath}>{rulesPath}</p>}
+      <label className="cog-field">
+        <span className="cog-label">{t('这个项目组该怎么干（流程 / 约定 / 踩过的坑）')}</span>
+        <textarea
+          className="cog-input"
+          rows={7}
+          value={rulesDoc}
+          placeholder={t('按小节写，一行一条：开发验证流程、契约、约定；保存后在该项目里每轮自动注入，不用调技能或读文件')}
+          onChange={(e) => setRulesDoc(e.target.value)}
+        />
+      </label>
+      <div className="cog-actions">
+        <button type="button" className="btn sm" disabled={!rulesDirty || rulesSaving} onClick={() => void saveRules()}>
+          {rulesSaving ? t('保存中…') : t('保存总纲')}
+        </button>
+        {rulesDirty && <span className="cog-hint">{t('有改动未保存')}</span>}
       </div>
 
       <ExperiencePanel />

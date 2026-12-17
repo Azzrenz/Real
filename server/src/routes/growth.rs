@@ -81,6 +81,11 @@ pub async fn adopt(
     if let Err(e) = feed_experience(&state.pool, &c).await {
         tracing::warn!(candidate = id, error = %e, "经验入主动命中池失败（采纳本身已生效）");
     }
+    // 沉淀归项目组：skill/rule 类候选采纳后，直接并入所属项目的「项目总纲」
+    // （`<项目根>/.real/PROJECT.md`），之后在该项目里每轮自动注入——零调用、不用再读技能。
+    if let Err(e) = promote_project_rules(&state.pool, &c).await {
+        tracing::warn!(candidate = id, error = %e, "沉淀并入项目总纲失败（采纳本身已生效）");
+    }
     tracing::info!(candidate = id, kind = %c.kind, target = %adopted_ref, "候选经验已采纳");
     Ok(Json(json!({
         "ok": true, "status": "adopted", "kind": c.kind, "adopted_ref": adopted_ref,
@@ -115,6 +120,49 @@ async fn feed_experience(pool: &sqlx::SqlitePool, c: &Candidate) -> AppResult<()
     triggers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
     triggers.truncate(30);
     crate::agent::experience::add(pool, &text, triggers, &source, None).await?;
+    Ok(())
+}
+
+/// 把采纳的 skill / rule 沉淀**归到项目组**：按候选所属会话工作区（没有就按项目名录匹配
+/// 候选名+证据文本）找到项目根，写进 `<项目根>/.real/PROJECT.md` 的 `## <名字>（沉淀）` 小节。
+/// 幂等（同标题跳过）；memory 类事实不进总纲。
+async fn promote_project_rules(
+    pool: &sqlx::SqlitePool,
+    c: &Candidate,
+) -> AppResult<()> {
+    if !matches!(c.kind.as_str(), "skill" | "rule") {
+        return Ok(());
+    }
+    let ws = match repos::get_session_workspace(pool, &c.session_id).await? {
+        Some(w) if !w.trim().is_empty() => w,
+        _ => match crate::agent::memory::project_registry::lookup(
+            pool,
+            &format!("{} {}", c.name, c.evidence),
+        )
+        .await
+        {
+            Some((p, _)) => p,
+            None => return Ok(()),
+        },
+    };
+    let ws = crate::path::normalize_workspace(&ws);
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let body = if c.body.trim().is_empty() {
+        c.summary.trim()
+    } else {
+        c.body.trim()
+    };
+    if body.is_empty() {
+        return Ok(());
+    }
+    let title = format!("{}（沉淀）", c.name.trim());
+    let written = crate::agent::memory::project_rules::append_section(&ws, &title, body)
+        .map_err(AppError::Validation)?;
+    if written {
+        tracing::info!(candidate = c.id, workspace = %ws, "沉淀已并入项目总纲（零调用常驻）");
+    }
     Ok(())
 }
 

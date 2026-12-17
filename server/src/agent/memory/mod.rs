@@ -6,6 +6,7 @@ pub mod journal;
 pub mod memory;
 pub mod project_profile;
 pub mod project_registry;
+pub mod project_rules;
 pub mod theme;
 pub mod turn_log;
 pub mod workspace;

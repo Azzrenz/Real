@@ -74,6 +74,12 @@ export const EP = {
     rebase: () => '/api/cognition/rebase',
   },
 
+  /** 项目总纲（属于项目组的常驻流程/约定）：每轮在该项目里自动注入。 */
+  projectRules: {
+    get: (sessionId: string) => `/api/project-rules?session_id=${encodeURIComponent(sessionId)}`,
+    put: () => '/api/project-rules',
+  },
+
   mcp: {
     list: () => '/api/mcp/servers',
     save: () => '/api/mcp/servers',

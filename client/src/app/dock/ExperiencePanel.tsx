@@ -3,7 +3,7 @@ import { useT } from '../../shared/i18n';
 import { http } from '../../services/http';
 import { useTextMenu } from '../../shared/ui/TextContextMenu';
 
-interface Item { id: string; text: string; triggers: string[]; source: string; hits: number; parent?: string | null; useful?: number; useless?: number }
+interface Item { id: string; text: string; triggers: string[]; source: string; hits: number; parent?: string | null; useful?: number; useless?: number; pinned?: boolean }
 interface View { items: Item[]; candidates: Item[] }
 
 /** 项目页里的经验树：层级展示 + 候选确认 + 手工添加。 */
@@ -42,14 +42,17 @@ export function ExperiencePanel() {
           style={{ paddingLeft: depth(it) * 12 }}
           onContextMenu={(e) => openTextMenu(e, [
             { label: '复制经验内容', icon: 'copy', run: () => void navigator.clipboard.writeText(it.text) },
+            { label: it.pinned ? '取消常驻' : '设为常驻（每轮直接注入）', run: () => void act({ action: 'pin', id: it.id, pinned: !it.pinned }) },
             { label: '这条有用', icon: 'check', run: () => void act({ action: 'useful', id: it.id }) },
             { label: '这条没用', icon: 'x', run: () => void act({ action: 'useless', id: it.id }) },
             { label: '删除', icon: 'x', danger: true, separatorBefore: true, run: () => void act({ action: 'remove', id: it.id }) },
           ])}
         >
           <span className="exp-mark">└</span>
+          {it.pinned && <span className="exp-pin" title={t('常驻：每轮直接注入，不靠触发词')}>{t('常驻')}</span>}
           <span className="exp-text" title={`${it.triggers.join(' / ')} · ${it.source}`}>{it.text}</span>
           <span className="exp-hits" title={t('命中 {n} 次 · 有用 {u} · 没用 {b}', { n: String(it.hits), u: String(it.useful ?? 0), b: String(it.useless ?? 0) })}>{it.hits}</span>
+          <button type="button" className="cog-mini" title={it.pinned ? t('取消常驻') : t('设为常驻（每轮直接注入）')} onClick={() => void act({ action: 'pin', id: it.id, pinned: !it.pinned })}>{it.pinned ? '★' : '☆'}</button>
           <button type="button" className="cog-mini" title={t('这条提醒有用')} onClick={() => void act({ action: 'useful', id: it.id })}>↑</button>
           <button type="button" className="cog-mini" title={t('这条提醒没用（之后不再注入）')} onClick={() => void act({ action: 'useless', id: it.id })}>↓</button>
           <button type="button" className="cog-mini" title={t('删除')} onClick={() => void act({ action: 'remove', id: it.id })}>×</button>

@@ -24,6 +24,8 @@ mod tests {
             model_efforts: HashMap::new(),
             computer_use: true,
             computer_use_mode: "background".into(),
+            agent_mode: "strict".into(),
+            real_guard_interval: "12h".into(),
         }
     }
 

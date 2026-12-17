@@ -15,6 +15,8 @@ pub struct Action {
     #[serde(default)] pub parent: Option<String>,
     #[serde(default)] pub id: String,
     #[serde(default)] pub auto: bool,
+    /// pin/unpin 用：是否设成常驻（每轮直接注入，不等触发词）。
+    #[serde(default)] pub pinned: Option<bool>,
 }
 
 pub async fn get(State(state): State<AppState>) -> AppResult<Json<Value>> {
@@ -34,6 +36,12 @@ pub async fn put(State(state): State<AppState>, Json(a): Json<Action>) -> AppRes
         "useful" => { experience::feedback(p, &a.id, true).await?; }
         "useless" => { experience::feedback(p, &a.id, false).await?; }
         "propose" => { experience::propose(p, &a.text, a.triggers, &a.source, a.parent.as_deref(), a.auto).await?; }
+        "pin" => {
+            let on = a.pinned.unwrap_or(true);
+            if !experience::set_pinned(p, &a.id, on).await? {
+                return Err(AppError::Validation(format!("经验 {} 不存在", a.id)));
+            }
+        }
         other => return Err(AppError::Validation(format!("不支持的 action: {other}"))),
     }
     Ok(Json(json!({"ok": true})))
