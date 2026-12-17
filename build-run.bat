@@ -166,6 +166,12 @@ echo        backend is up (log: %LOG%)
 echo        starting the Real window -- Tauri compiles it on first run,
 echo        which can take a few minutes too.
 cd /d "%~dp0client"
+rem Tauri's beforeDevCommand (npm run dev) binds 8618 itself. A Vite child
+rem left behind by a cancelled run still owns that port, so clear it first.
+rem Only kill a listener whose command line is actually vite.js -- never an
+rem unrelated program that happens to use 8618.
+echo        checking port 8618 for a stale Vite...
+powershell -NoProfile -Command "$ErrorActionPreference='SilentlyContinue'; $c=Get-NetTCPConnection -LocalPort 8618 -State Listen | Select-Object -First 1; if ($c) { $p=Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $c.OwningProcess); if ($p -and $p.CommandLine -match 'vite') { Stop-Process -Id $c.OwningProcess -Force; Write-Host ('       stopped stale Vite PID ' + $c.OwningProcess) } else { Write-Host ('       port 8618 is held by PID ' + $c.OwningProcess + ' (' + $p.Name + '); leaving it alone') } }"
 call npm run tauri dev
 goto eof
 
