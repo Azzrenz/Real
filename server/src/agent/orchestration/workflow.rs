@@ -200,6 +200,8 @@ pub async fn run_agent(
             &ws_rules,
             crate::agent::memory::project_rules::INJECT_CHARS,
         );
+        // 项目根已有 AGENTS.md 也接进来：小手册全文，大手册（如 Clef 25KB）只给目录索引按需 read。
+        always.push_str(&crate::agent::memory::project_rules::render_agents_index(&ws_rules, 0));
         let pinned = crate::agent::experience::pinned_for(&ctx.pool, 12).await;
         always.push_str(&crate::agent::experience::render_pinned(&pinned));
         if !always.is_empty() {

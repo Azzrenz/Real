@@ -137,6 +137,70 @@ pub fn render_for_prompt(workspace: &str, cap_chars: usize) -> String {
     )
 }
 
+/// 项目根已有手册 `AGENTS.md`（别处 / 用户手写）：自动变成常驻层的一部分。
+pub const AGENTS_FILE: &str = "AGENTS.md";
+/// 小手册全文注入上限（字符）：超过就只给目录索引，按需 read。
+pub const AGENTS_FULL_CHARS: usize = 1400;
+/// 目录索引块上限（字符）。
+pub const AGENTS_INDEX_CHARS: usize = 1200;
+
+/// 兼容层：把项目根已有的 `AGENTS.md` 自动接进常驻注入——
+/// 小文件全文注入（零调用）；大文件（如 25KB 的 Clef 手册）只注入目录索引，
+/// 模型看到有哪些章节，任务碰到哪节再 `read`，不白占上下文也不等于没给。
+pub fn render_agents_index(workspace: &str, cap_chars: usize) -> String {
+    let ws = workspace.trim();
+    if ws.is_empty() {
+        return String::new();
+    }
+    let path = Path::new(ws).join(AGENTS_FILE);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(r) => r,
+        Err(_) => return String::new(),
+    };
+    let body = strip_html_comments(&raw);
+    if body.is_empty() {
+        return String::new();
+    }
+    let cap = if cap_chars == 0 { AGENTS_INDEX_CHARS } else { cap_chars };
+    let total = body.chars().count();
+    if total <= AGENTS_FULL_CHARS && total <= cap {
+        return format!(
+            "【项目 AGENTS.md · 已全文注入】（{}；本项目已有手册，与项目总纲同等有效；冲突时以更新的项目总纲 / 用户本轮明确要求为准）\n{}\n",
+            path.display(),
+            body
+        );
+    }
+    let mut heads: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if t.starts_with("## ") || t.starts_with("# ") {
+            let h = t.trim_start_matches('#').trim();
+            if !h.is_empty() && !heads.iter().any(|x| x == h) {
+                heads.push(h.chars().take(44).collect());
+            }
+        }
+    }
+    let mut out = format!(
+        "【项目 AGENTS.md · 目录索引】（{}，共 {} 字，未全文注入；本项目已有手册。任务涉及相关章节时先 read 该文件对应小节，别凭记忆猜内容；冲突时以更新的项目总纲 / 用户本轮要求为准）\n",
+        path.display(),
+        total
+    );
+    if heads.is_empty() {
+        let pre: String = body.chars().take(600).collect();
+        out.push_str(&format!("{pre}…\n"));
+    } else {
+        for h in heads.iter().take(40) {
+            out.push_str(&format!("- {h}\n"));
+        }
+    }
+    if out.chars().count() > cap {
+        let mut cut: String = out.chars().take(cap).collect();
+        cut.push_str("…\n");
+        out = cut;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +238,30 @@ mod tests {
         assert!(!block.contains("注记"), "注释不应注入");
         assert!(block.contains("正文第一行"));
         assert!(block.contains("已截断"));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn agents_md_small_is_inlined_and_large_is_indexed() {
+        let ws = tmp_ws("agents");
+        let ws_s = ws.to_string_lossy().to_string();
+        assert!(render_agents_index(&ws_s, 0).is_empty(), "没有 AGENTS.md 不注入");
+        // 小手册：全文注入（零调用）
+        std::fs::write(ws.join("AGENTS.md"), "# 手册\n铁律：改完必须启动 GUI 验证\n").unwrap();
+        let small = render_agents_index(&ws_s, 0);
+        assert!(small.contains("已全文注入"));
+        assert!(small.contains("改完必须启动 GUI 验证"));
+        // 大手册：只给目录索引 + 提示按需 read，不把正文全灌进去
+        let mut big = String::from("# 大手册\n\n");
+        for i in 1..=60 {
+            big.push_str(&format!("## 第{i}节 规则标题\n{}\n\n", "正文细节".repeat(20)));
+        }
+        std::fs::write(ws.join("AGENTS.md"), &big).unwrap();
+        let idx = render_agents_index(&ws_s, 0);
+        assert!(idx.contains("目录索引"), "大手册应走索引");
+        assert!(idx.contains("第1节 规则标题"));
+        assert!(!idx.contains("正文细节正文细节正文细节"), "大手册不应全文注入");
+        assert!(idx.chars().count() <= AGENTS_INDEX_CHARS + 8);
         let _ = std::fs::remove_dir_all(&ws);
     }
 }
