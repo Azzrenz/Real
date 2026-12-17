@@ -7,6 +7,7 @@ import { useEffectiveModel, useSettings } from '../../settings/store/settingsSto
 import type { ChatNode, Round, ThinkRow } from '../store/chatStore';
 import { fmtTime, fmtDuration, prettyModel } from '../../../shared/lib/format';
 import { useT } from '../../../shared/i18n';
+import { useTextMenu } from '../../../shared/ui/TextContextMenu';
 import {
   cleanNarration, cleanSoft, stripFirstPerson, shapeNarration, narrationBudget,
   hasPlanStructure, stripRedundantTail, stablePart, endAtColon, needsMarkdown,
@@ -33,7 +34,7 @@ export const AssistantRound = memo(function AssistantRound({
   live,
   phaseHint,
   compact,
-  onRegen: _onRegen,
+  onRegen,
 }: {
   round: Round;
   running?: boolean;
@@ -73,6 +74,7 @@ export const AssistantRound = memo(function AssistantRound({
   // 中断且从未收到 complete）才回落到当前模型。
   const { model: currentModel } = useEffectiveModel();
   const t = useT();
+  const { textMenu, openTextMenu } = useTextMenu();
   const modelLabels = useSettings((s) => s.modelLabels);
   const roundModel = round.totals?.model;
   const shownModel = roundModel || currentModel;
@@ -444,6 +446,23 @@ export const AssistantRound = memo(function AssistantRound({
             className="answer-block prose"
             data-seq={round.seq}
             onClick={handleProseClick}
+            onContextMenu={(e) => openTextMenu(e, [
+              {
+                label: '复制 Markdown 原文', icon: 'copy',
+                run: () => void navigator.clipboard.writeText(round.answer ?? ''),
+              },
+              {
+                label: '复制纯文本', icon: 'doc',
+                run: () => {
+                  const el = document.querySelector(`.answer-block[data-seq="${round.seq}"]`);
+                  void navigator.clipboard.writeText(el?.textContent?.trim() || (round.answer ?? ''));
+                },
+              },
+              ...(onRegen ? [{
+                label: '重新生成这一轮', icon: 'refresh' as const, separatorBefore: true,
+                run: () => onRegen(),
+              }] : []),
+            ])}
             dangerouslySetInnerHTML={{ __html: enTermify(renderMarkdown(round.answer)) }}
           />
         )
@@ -508,6 +527,7 @@ export const AssistantRound = memo(function AssistantRound({
           {hasCost && <CostLine totals={round.totals} usage={round.usage} />}
         </div>
       )}
+      {textMenu}
     </div>
   );
 });

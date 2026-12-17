@@ -780,3 +780,42 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-restore-icon { animation: none; }
 }
+
+/* ── realGuard：贴在输入框附近的一次性自检提示 ─────────────── */
+.guard-inline {
+  position: fixed; z-index: calc(var(--z-modal) - 1);
+  left: 50%; bottom: 132px; transform: translateX(-50%);
+  width: min(560px, calc(100vw - 64px));
+  display: grid; grid-template-columns: 28px 1fr; gap: 10px 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--warn, #d99b2b);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-lg);
+  animation: pop-in var(--t-base) var(--ease-spring);
+}
+.guard-inline-icon {
+  width: 28px; height: 28px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--warn-soft, rgba(217,155,43,.15)); color: var(--warn, #d99b2b);
+}
+.guard-inline-body { min-width: 0; }
+.guard-inline-title { font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--text); }
+.guard-inline-text { margin: 4px 0 0; font-size: var(--fs-sm); line-height: 1.65; color: var(--text-2); }
+.guard-inline-target {
+  margin-top: 8px; padding: 6px 8px; border-radius: var(--radius);
+  background: var(--inset); border-left: 3px solid var(--warn, #d99b2b);
+  font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.guard-inline-impact { margin: 6px 0 0; font-size: var(--fs-xs); color: var(--faint); }
+.guard-inline-actions {
+  grid-column: 2; display: flex; gap: 8px; justify-content: flex-end;
+}
+.guard-btn {
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: transparent; color: var(--text-2);
+  padding: 6px 14px; font-size: var(--fs-sm); cursor: pointer;
+}
+.guard-btn:hover { background: var(--hover-soft); color: var(--text); }
+.guard-btn.primary { background: var(--real-soft); border-color: var(--real-border); color: var(--text); }

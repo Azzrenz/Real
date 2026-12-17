@@ -306,7 +306,19 @@ pub async fn run_agent(
             Some(id) => crate::agent::persona::block_for_agent(id),
             None => crate::agent::persona::block_for_session(&ctx.pool, session_id).await,
         };
-        Arc::from(crate::agent::context::system_prefix(block.as_deref()))
+        let base = crate::agent::context::system_prefix(block.as_deref());
+        let mode = ctx.settings.read().await.agent_mode.clone();
+        if mode == "freehand" {
+            Arc::from(format!(
+                "{base}
+
+【FreeHand 自主模式】本轮只暴露一个 run 命令工具。
+你自己决定怎么查、怎么改、怎么验证：优先用 shell/grep/脚本完成，自行设定超时与步骤，不必等现成工具。
+改 Real 自身源码或配置时仍会经过 realGuard 提醒。"
+            ))
+        } else {
+            Arc::from(base)
+        }
     };
     // 本轮账记在谁名下：房间按**发言者**记，不按会话的房主记 ——
     // 否则"按 Agent 的花费"会把整间房的账都算到主持人头上。

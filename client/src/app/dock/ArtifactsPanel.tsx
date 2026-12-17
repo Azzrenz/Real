@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { useT } from '../../shared/i18n';
 import { FileIcon } from '../../shared/ui/FileIcon';
+import { Icon } from '../../shared/ui/icons';
 import { isDeliverableResult, type ChangedFile } from './changedFiles';
 import type { ResultScope } from './dockPanelStore';
 import type { ResultSummary } from './resultTypes';
 import { ResultSummaryBar } from './ResultSummaryBar';
 import { useFileMenu } from '../../shared/ui/FileContextMenu';
+import { openPathExternal } from '../../shared/lib/openExternal';
 
 const KIND_ORDER = ['图片', '网页', '文档', '表格', '数据', 'PDF', '演示', '源码', '文本'] as const;
 type Kind = (typeof KIND_ORDER)[number];
@@ -179,28 +181,44 @@ export function ArtifactsPanel({ files: input, summary, scope, onScope, onOpen }
           <div className="art-cards">
             {shown.map((f) => {
               const url = isImage(f.path) ? assetOf(f.path) : null;
-              return (
-                <button
-                  type="button"
-                  key={f.path}
-                  className={'acard' + (isCold(f, now) ? ' acard--cold' : '') + (seen[f.path] ? ' acard--seen' : '')}
-                  onClick={() => open(f)}
-                  onContextMenu={(e) => openFileMenu(e, f.path)}
-                  title={`${f.path}\n${relTo(f.path, root)}`}
-                >
-                  {url && <img className="acard-thumb" src={url} alt={f.name} loading="lazy" />}
-                  <span className="acard-body">
-                    {!url && <FileIcon path={f.path} size={18} />}
-                    <span className="acard-text">
-                      <span className="acard-name">{f.name}</span>
-                      <span className="acard-meta">
-                        {t(kindOf(f.path))}
-                        {ageOf(f.at, now) !== null && ` · ${agoText(ageOf(f.at, now), t)}`}
+                  const web = /\.html?$/i.test(f.path);
+                  return (
+                    <div
+                      key={f.path}
+                      role="button"
+                      tabIndex={0}
+                      className={'acard' + (isCold(f, now) ? ' acard--cold' : '') + (seen[f.path] ? ' acard--seen' : '')}
+                      onClick={() => open(f)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(f); }
+                      }}
+                      onContextMenu={(e) => openFileMenu(e, f.path)}
+                      title={`${f.path}\n${relTo(f.path, root)}`}
+                    >
+                      {url && <img className="acard-thumb" src={url} alt={f.name} loading="lazy" />}
+                      <span className="acard-body">
+                        {!url && <FileIcon path={f.path} size={18} />}
+                        <span className="acard-text">
+                          <span className="acard-name">{f.name}</span>
+                          <span className="acard-meta">
+                            {t(kindOf(f.path))}
+                            {ageOf(f.at, now) !== null && ` · ${agoText(ageOf(f.at, now), t)}`}
+                          </span>
+                        </span>
                       </span>
-                    </span>
-                  </span>
-                </button>
-              );
+                      {web && (
+                        <button
+                          type="button"
+                          className="acard-external"
+                          title={t('在系统浏览器中打开')}
+                          aria-label={t('在系统浏览器中打开 {name}', { name: f.name })}
+                          onClick={(e) => { e.stopPropagation(); void openPathExternal(f.path); }}
+                        >
+                          <Icon name="external" size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
             })}
           </div>
 

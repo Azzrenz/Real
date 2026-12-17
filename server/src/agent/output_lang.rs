@@ -34,7 +34,7 @@ impl OutputLang {
     /// `#frame` 里那一行输出语言声明（整行，含标签）。
     pub fn frame_line(self) -> &'static str {
         match self {
-            OutputLang::Zh => "【输出语言】中文 —— 代码、路径、命令、错误信息等实体一律保留原文。",
+            OutputLang::Zh => "【输出语言】中文（一律简体中文，使用中国大陆规范字形，不要繁体字）—— 代码、路径、命令、错误信息等实体一律保留原文。",
             OutputLang::En => {
                 "[Output language] English — keep code, paths, commands, and error messages verbatim."
             }
@@ -44,7 +44,7 @@ impl OutputLang {
     /// 每 5 轮的语言锚（长任务里语言会被上下文稀释，主动维持）。
     pub fn anchor(self) -> &'static str {
         match self {
-            OutputLang::Zh => "〔语言锚〕继续用简体中文思考与叙述。",
+            OutputLang::Zh => "〔语言锚〕继续用简体中文思考与叙述（简体字形，不要繁体）。",
             OutputLang::En => "[Language anchor] Keep thinking and narrating in English.",
         }
     }
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn zh_anchor_text_is_unchanged() {
         // 语言锚中文文案是既有行为，改语言参数化时不能顺手动它
-        assert_eq!(OutputLang::Zh.anchor(), "〔语言锚〕继续用简体中文思考与叙述。");
+        assert_eq!(OutputLang::Zh.anchor(), "〔语言锚〕继续用简体中文思考与叙述（简体字形，不要繁体）。");
     }
 
     #[test]

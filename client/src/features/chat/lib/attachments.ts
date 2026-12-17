@@ -13,6 +13,8 @@ export interface Attachment {
   size: number;
   kind: 'image' | 'file';
   dataUrl: string;
+  /** 行内插入标记（[图片1]），用于把图和文字位置对上。 */
+  label?: string;
 }
 
 function extOf(name: string): string {
@@ -82,8 +84,8 @@ export async function mergeAttachments(
   return { list, rejected };
 }
 
-export function toPayload(list: Attachment[]): Array<{ name: string; data_url: string }> {
-  return list.map((a) => ({ name: a.name, data_url: a.dataUrl }));
+export function toPayload(list: Attachment[]): Array<{ name: string; data_url: string; label?: string }> {
+  return list.map((a) => ({ name: a.name, data_url: a.dataUrl, ...(a.label ? { label: a.label } : {}) }));
 }
 
 export function parseMessageAttachments(itemJson: string | null): Attachment[] {

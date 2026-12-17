@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../../shared/ui/icons';
 import { useT } from '../../shared/i18n';
 import { revealInFolder } from '../../shared/lib/openExternal';
+import { useTextMenu } from '../../shared/ui/TextContextMenu';
 import {
   FOLD_AFTER_MS,
   joinPath,
@@ -85,6 +86,7 @@ export function ProgressPanel() {
   const [filter, setFilter] = useState<Filter>('all');
   const [q, setQ] = useState('');
   const [showPath, setShowPath] = useState(false);
+  const { textMenu, openTextMenu } = useTextMenu();
   // 明细 / 进程默认折起来：面板第一眼只该回答"到哪了"，细节按需展开。
   // 上百条明细铺满一屏，正是它此前看着不简洁的主因。
   const [subsOpen, setSubsOpen] = useState(false);
@@ -310,7 +312,20 @@ export function ProgressPanel() {
             if (it.size_mb) bits.push(`${it.size_mb} MB`);
             if (it.plan_s) bits.push(t('计划 {s}', { s: fmtSecs(it.plan_s) }));
             return (
-              <li className={`prog2-card tone-${tone}`} key={it.tag}>
+              <li
+                className={`prog2-card tone-${tone}`}
+                key={it.tag}
+                onContextMenu={(e) => openTextMenu(e, [
+                  { label: '复制标题', icon: 'copy', run: () => void navigator.clipboard.writeText(it.title || it.tag) },
+                  ...(live?.snapshot ? [{
+                    label: '复制快照路径', icon: 'doc',
+                    run: () => void navigator.clipboard.writeText(live.snapshot),
+                  }, {
+                    label: '打开快照所在文件夹', icon: 'folder',
+                    run: () => void revealInFolder(live.snapshot),
+                  }] : []),
+                ])}
+              >
                 <div className="prog2-card-top">
                   <span
                     className={`prog2-dot ${tone}${it.state === 'running' && (it.alive === false || it.stuck) ? ' dead' : ''}`}
@@ -456,6 +471,7 @@ export function ProgressPanel() {
           </ul>
         </>
       )}
+      {textMenu}
     </div>
   );
 }

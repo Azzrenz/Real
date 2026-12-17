@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useEffectiveModel, useSettings } from '../store/settingsStore';
 import { useSessionStore } from '../../sessions/store/sessionStore';
 import { Icon } from '../../../shared/ui/icons';
+import { useTextMenu } from '../../../shared/ui/TextContextMenu';
 import { prettyModel } from '../../../shared/lib/format';
 import { isPeakNow, peakWindowsText } from '../../../shared/lib/pricing';
 import { t } from '../../../shared/i18n';
@@ -32,6 +33,7 @@ export function ModelPicker() {
   const setModelEffort = useSettings((s) => s.setModelEffort);
   const pricingNow = useSettings((s) => s.backend?.pricing_now ?? null);
 
+  const { textMenu, openTextMenu } = useTextMenu();
   const [open, setOpen] = useState(false);
   /** Hovered model: the card follows the pointer, the row is only a preview. */
   const [hoverFor, setHoverFor] = useState<string | null>(null);
@@ -289,11 +291,25 @@ export function ModelPicker() {
         }}
         title={t('切换模型')}
         disabled={switching}
+        onContextMenu={(e) => openTextMenu(e, [
+          { label: '复制模型 ID', icon: 'copy', run: () => void navigator.clipboard.writeText(model) },
+          {
+            label: '复制显示名称', icon: 'doc',
+            run: () => void navigator.clipboard.writeText(prettyModel(model, modelLabels)),
+          },
+          { label: '打开模型列表', icon: 'list', separatorBefore: true, run: () => {
+            const r = chipRef.current?.getBoundingClientRect();
+            if (!r) return;
+            setAnchor(r); setOpen(true); setActive(Math.max(0, flatIds.indexOf(model)));
+          } },
+        ])}
       >
         <span className={`model-dot ${dotClass(model)}`} />
         <span className="chip-model-name">{prettyModel(model, modelLabels)}</span>
         <Icon name="chevron" size={13} className="model-chip-caret" />
       </button>
+
+      {textMenu}
 
       {open &&
         anchor &&

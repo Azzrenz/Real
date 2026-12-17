@@ -47,6 +47,10 @@ pub struct UpdateSettingsReq {
     /// 输出语言（思考/旁白/工具卡片文案）：`zh` | `en`；缺省 `zh`。
     /// 前端界面语言开关（`useLang`）变更时同步写入——模型每轮自读，不随消息传。
     pub output_lang: Option<String>,
+    /// Agent 自主档：strict / tools / freehand。
+    pub agent_mode: Option<String>,
+    /// realGuard 提醒间隔：off / 6h / 12h / 24h / 10rounds / stage。
+    pub real_guard_interval: Option<String>,
     // ---- 收敛/记忆调优（设置面板「调优」页，热生效）----
     pub max_rounds: Option<u64>,
     /// 上下文 token 硬预算（≥10_000 生效；默认 150_000）
@@ -298,6 +302,9 @@ async fn build_settings(state: &AppState, remote: bool) -> AppResult<Json<Value>
         "computer_use": s.computer_use,
         // 电脑操作模式（默认 background = 后台语义，不碰鼠标）
         "computer_use_mode": s.computer_use_mode,
+        // Agent 自主档 + realGuard 提醒间隔
+        "agent_mode": s.agent_mode,
+        "real_guard_interval": s.real_guard_interval,
         // 长期记忆作用域：`shared` = 按工作区跨会话共享；`session` = 只在本任务可见
         "memory_scope": memory_scope,
         "models": models,
@@ -626,6 +633,23 @@ pub async fn put(
         }
         repos::set_setting(&state.pool, "computer_use_mode", mode).await?;
         state.settings.write().await.computer_use_mode = mode.clone();
+    }
+    if let Some(mode) = &req.agent_mode {
+        if !matches!(mode.as_str(), "strict" | "tools" | "freehand") {
+            return Err(AppError::Validation("agent_mode 必须是 strict / tools / freehand".into()));
+        }
+        repos::set_setting(&state.pool, "agent_mode", mode).await?;
+        state.settings.write().await.agent_mode = mode.clone();
+        state.registry.set_agent_mode(mode);
+        crate::config::settings::set_agent_mode(mode);
+        tracing::info!(mode = %mode, "Agent 自主档已切换");
+    }
+    if let Some(v) = &req.real_guard_interval {
+        if !matches!(v.as_str(), "off" | "6h" | "12h" | "24h" | "10rounds" | "stage") {
+            return Err(AppError::Validation("real_guard_interval 非法".into()));
+        }
+        repos::set_setting(&state.pool, "real_guard_interval", v).await?;
+        state.settings.write().await.real_guard_interval = v.clone();
     }
 
     if let Some(v) = &req.memory_scope {

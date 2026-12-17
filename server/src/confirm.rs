@@ -92,6 +92,25 @@ impl ConfirmSpec {
 
 /// 判定一次工具调用是否需用户确认（执行前调用；不命中返回 None 直接放行）。
 pub fn needs_confirm(session_id: &str, tool: &str, args: &Value) -> Option<ConfirmSpec> {
+    // realGuard：自主档下，Agent 要改 Real 自身（源码/配置/脚本）时先给一次人味提醒。
+    // 间隔由前端按 real_guard_interval 做冷却；此处只负责识别"正在改自己"。
+    if crate::config::settings::AGENT_MODE.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        let target = match tool {
+            "run" => args.get("command").and_then(|v| v.as_str()).unwrap_or(""),
+            "write" | "edit" | "modify" => args.get("file").and_then(|v| v.as_str())
+                .or_else(|| args.get("path").and_then(|v| v.as_str()))
+                .unwrap_or(""),
+            _ => "",
+        };
+        if !target.is_empty() && touches_real_source(target) && self_modifying(tool, target) {
+            return Some(ConfirmSpec::guarded(
+                "real_guard",
+                target.chars().take(180).collect(),
+                "Real 准备改自己：这条操作会写进 Real 自己的源码/配置。realGuard 先请你确认一次，                 确认后再按你设的间隔提醒，避免改坏后当前任务还继续跑。".into(),
+                "warn",
+            ));
+        }
+    }
     match tool {
         "run" => {
             let cmd = args
@@ -170,6 +189,22 @@ pub fn needs_confirm(session_id: &str, tool: &str, args: &Value) -> Option<Confi
         }
         _ => None,
     }
+}
+
+/// 是否落在 Real 自身仓库（不把 RealData 这种运行数据算进来）
+fn touches_real_source(s: &str) -> bool {
+    let l = s.replace("\\", "/").to_ascii_lowercase();
+    l.starts_with("d:/real/") || l.contains(" d:/real/") || l.contains(";d:/real/")
+        || l.contains("/d/real/") || l.contains("d:\\real\\")
+}
+
+/// 只拦真正会写 Real 自身的操作；只读/纯查询不算。
+fn self_modifying(tool: &str, target: &str) -> bool {
+    if tool != "run" { return true; }
+    let l = target.to_ascii_lowercase();
+    ["write", "edit", "modify", "rm ", "del ", "move ", "mv ", "copy ", "cp ",
+     "sed -i", "cargo fmt", "git apply", "git checkout", "git reset", "git clean",
+     "python -c", "python3 -c", "node -e", "touch "].iter().any(|k| l.contains(k))
 }
 
 /// cwd 是否可用（与 cmd_tools::resolve_workdir 同源判定）

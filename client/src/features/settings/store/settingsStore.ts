@@ -35,6 +35,10 @@ interface SettingsState {
   computerUse: boolean;
   /** 电脑操作模式：background=后台语义默认（不碰鼠标）；drive=接管（坐标 + 模拟键鼠） */
   computerUseMode: 'background' | 'drive';
+  /** 自主档：strict=现行 / tools=工具全开 / freehand=只给 run */
+  agentMode: 'strict' | 'tools' | 'freehand';
+  /** realGuard 提醒间隔 */
+  realGuardInterval: 'off' | '6h' | '12h' | '24h' | '10rounds' | 'stage';
   /** Memory scope: shared = across sessions in one workspace; session = this task only. */
   memoryScope: string;
   sidebarCollapsed: boolean;
@@ -89,6 +93,8 @@ interface SettingsState {
   /** 电脑操作总开关（写库，工具每次调用前读它）。 */
   setComputerUse: (on: boolean) => Promise<void>;
   setComputerUseMode: (m: 'background' | 'drive') => Promise<void>;
+  setAgentMode: (m: 'strict' | 'tools' | 'freehand') => Promise<void>;
+  setRealGuardInterval: (v: 'off' | '6h' | '12h' | '24h' | '10rounds' | 'stage') => Promise<void>;
 }
 
 function tuningPatch(s: SettingsState, u: SettingsUpdate) {
@@ -159,6 +165,8 @@ export const useSettings = create<SettingsState>()(
       modelEfforts: {},
       computerUse: true,
       computerUseMode: 'background',
+      agentMode: 'strict',
+      realGuardInterval: '12h',
       memoryScope: 'shared',
       sidebarCollapsed: true,
       autoApproveDanger: false,
@@ -198,6 +206,14 @@ export const useSettings = create<SettingsState>()(
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       toggleAutoApproveDanger: () => set((s) => ({ autoApproveDanger: !s.autoApproveDanger })),
       toggleAdvanced: () => set((s) => ({ advancedUnlocked: !s.advancedUnlocked })),
+      setAgentMode: async (m) => {
+        set({ agentMode: m });
+        try { await settingsApi.put({ agent_mode: m }); } catch { /* 下一轮 load 会纠正 */ }
+      },
+      setRealGuardInterval: async (v) => {
+        set({ realGuardInterval: v });
+        try { await settingsApi.put({ real_guard_interval: v }); } catch { /* 同上 */ }
+      },
       patch: (p) => set(p),
 
       loadFromBackend: async () => {
@@ -215,6 +231,8 @@ export const useSettings = create<SettingsState>()(
             modelEfforts: s.model_efforts || {},
             computerUse: s.computer_use !== false,
             computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
+            agentMode: (s.agent_mode as 'strict' | 'tools' | 'freehand') || 'strict',
+            realGuardInterval: (s.real_guard_interval as 'off' | '6h' | '12h' | '24h' | '10rounds' | 'stage') || '12h',
             glmReady: !!s.has_glm_key,
             defaultSystemPrompt: s.default_system_prompt,
             thinkingMode: s.thinking_mode || 'auto',
@@ -230,7 +248,7 @@ export const useSettings = create<SettingsState>()(
       },
 
       saveToBackend: async () => {
-        const { apiKey, baseUrl, model, defaultSystemPrompt, thinkingMode, thinkingEffort, memoryScope } = get();
+        const { apiKey, baseUrl, model, defaultSystemPrompt, thinkingMode, thinkingEffort, memoryScope, agentMode, realGuardInterval } = get();
         // Carry the current session along: the backend writes both the session row and the global
         // default. The composer's model chip reads the session level while this panel reads the
         // global one, so both layers have to be written for the two to stay in step.
@@ -241,6 +259,8 @@ export const useSettings = create<SettingsState>()(
           thinking_mode: thinkingMode,
           thinking_effort: thinkingEffort,
           memory_scope: memoryScope,
+          agent_mode: agentMode,
+          real_guard_interval: realGuardInterval,
           ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
         };
         tuningPatch(get(), payload);
@@ -263,6 +283,8 @@ export const useSettings = create<SettingsState>()(
             modelEfforts: s.model_efforts || {},
             computerUse: s.computer_use !== false,
             computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
+            agentMode: (s.agent_mode as 'strict' | 'tools' | 'freehand') || 'strict',
+            realGuardInterval: (s.real_guard_interval as 'off' | '6h' | '12h' | '24h' | '10rounds' | 'stage') || '12h',
             memoryScope: s.memory_scope || 'shared',
             tuningDefaults: s.tuning_defaults ?? null,
             ...tuningBuffersFrom(s),
@@ -324,6 +346,8 @@ export const useSettings = create<SettingsState>()(
             modelEfforts: s.model_efforts || {},
             computerUse: s.computer_use !== false,
             computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
+            agentMode: (s.agent_mode as 'strict' | 'tools' | 'freehand') || 'strict',
+            realGuardInterval: (s.real_guard_interval as 'off' | '6h' | '12h' | '24h' | '10rounds' | 'stage') || '12h',
             glmReady: !!s.has_glm_key,
             savedMsg: t('已切换到 {name}（即时生效）', {
               name: prettyModel(sessionId ? model : s.model, labelMap(s.model_labels)),

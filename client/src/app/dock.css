@@ -204,22 +204,22 @@
   flex: none;
   display: flex; flex-direction: column;
   gap: 4px;
-  width: 64px; padding: 8px 6px;
+  width: 68px; padding: 8px 6px;
   border-right: 1px solid var(--border-soft);
   background: var(--chat-bg);
 }
 .dock-tab {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 8px 4px;
+  padding: 9px 4px;
   border: none; border-radius: 6px;
   background: transparent; color: var(--muted);
   font-family: var(--font-sans);
-  font-size: var(--fs-md); font-weight: var(--fw-medium);
+  font-size: var(--fs-sm); font-weight: var(--fw-medium);
   letter-spacing: var(--ls-title);
   cursor: pointer;
   transition: background var(--t-fast), color var(--t-fast);
 }
-.dock-tab-label { line-height: 1.2; }
+.dock-tab-label { font-size: var(--fs-sm); line-height: 1.3; }
 .dock-tab:hover { background: var(--hover-soft); color: var(--text); }
 .dock-tab.on { background: var(--panel); color: var(--text); font-weight: var(--fw-semibold); }
 
@@ -411,7 +411,7 @@
 .art-root {
   height: 100%;
   overflow-y: auto;
-  padding: 0 12px 12px;
+  padding: 0 14px 16px;
 }
 .art-root .ov-group { margin-bottom: 14px; }
 .art-root .ov-row { padding: 4px 2px; }
@@ -420,19 +420,19 @@
    artifacts, and "what did this produce" has to be answerable without scrolling the list. */
 .art-summary {
   position: sticky; top: 0; z-index: 2;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  margin: 0 -12px 8px;
-  padding: 8px 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin: 0 -14px 12px;
+  padding: 10px 14px;
   background: var(--chat-bg);
   border-bottom: 1px solid var(--border-soft);
 }
-.art-total { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text); }
+.art-total { font-size: var(--fs-base); font-weight: var(--fw-medium); color: var(--text); }
 .art-kind {
-  padding: 1px 6px;
+  padding: 2px 8px;
   border-radius: 9px;
   background: var(--hover);
   color: var(--muted);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-sm);
 }
 
 /* The file tab: one summary line, then the tree owns the rest of the height. That summary used to
@@ -652,13 +652,13 @@
 /* ── 产物面板 v2：筛选 + 卡片格 ──────────────────────────────
    旧的"按类分节 + 长行列表"在 99 个文件的规模下会变成一条无穷滚动的目录；
    换成"顶部筛选 + 卡片格"：一眼看到缩略图/类型，也能一键只看图片。 */
-.art-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
+.art-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .art-chip {
   display: inline-flex; align-items: center; gap: 4px;
-  height: 22px; padding: 0 8px;
+  height: 24px; padding: 0 10px;
   border: 1px solid var(--border-soft); border-radius: 999px;
   background: transparent; color: var(--muted);
-  font-family: var(--font-sans); font-size: var(--fs-micro);
+  font-family: var(--font-sans); font-size: var(--fs-sm);
   cursor: pointer;
 }
 .art-chip:hover { color: var(--text); border-color: var(--border); }
@@ -668,31 +668,40 @@
 
 .art-cards {
   display: grid; gap: 8px;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  grid-template-columns: minmax(0, 1fr);
 }
 .acard {
-  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  position: relative;
+  display: flex; flex-direction: column; min-width: 0; min-height: 58px; overflow: hidden;
   padding: 0;
-  border: 1px solid var(--border-soft); border-radius: 10px;
-  background: transparent; color: var(--text-2);
+  border: 1px solid var(--border-soft); border-radius: var(--radius);
+  background: var(--inset); color: var(--text-2);
   font-family: var(--font-sans); text-align: left; cursor: pointer;
   transition: border-color .12s ease, background .12s ease;
 }
-.acard-body { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 8px 10px; }
+.acard-body { display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 10px 12px; }
 .acard-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .acard:hover { border-color: var(--border); background: var(--hover-soft); }
+.acard:focus-visible { outline: 2px solid var(--real); outline-offset: 1px; }
 .acard--cold { opacity: .55; }
 .acard--cold:hover { opacity: 1; }
 .acard--seen .acard-name { color: var(--muted); }
-.acard-thumb { width: 100%; height: 84px; object-fit: cover; display: block; }
+.acard-thumb { width: 100%; height: 96px; object-fit: cover; display: block; }
 /* 徽标换成 shared/ui/FileIcon（与消息里的产物同一套类型图标） */
 .acard-name {
-  font-size: var(--fs-sm); color: var(--text); line-height: 1.35;
+  font-size: var(--fs-base); color: var(--text); line-height: 1.45; padding-right: 22px;
   overflow: hidden; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   word-break: break-all;
 }
-.acard-meta { font-size: var(--fs-micro); color: var(--faint); }
+.acard-meta { font-size: var(--fs-xs); color: var(--faint); }
+.acard-external {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border-soft); border-radius: 6px;
+  background: var(--panel); color: var(--muted); cursor: pointer;
+}
+.acard-external:hover { color: var(--text); border-color: var(--real-border); background: var(--real-soft); }
 
 /* ── 内嵌结果区（主界面的 flex 兄弟，不再独立建窗） ───────────────────── */
 .dock-panel {
@@ -719,11 +728,11 @@
   border-bottom: 1px solid var(--border);
   user-select: none;
 }
-.dock-panel-title { flex: 1 1 auto; font-size: var(--fs-sm); color: var(--muted); }
+.dock-panel-title { flex: 1 1 auto; font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--text); }
 .result-summary {
   display: flex; flex-wrap: wrap; gap: 4px 12px;
-  padding: 8px 12px;
-  font-size: var(--fs-micro); color: var(--muted);
+  padding: 8px 14px;
+  font-size: var(--fs-sm); color: var(--muted);
   border-bottom: 1px solid var(--border);
 }
 .result-status { color: var(--muted); }
@@ -734,7 +743,7 @@
 .result-status[data-status='interrupted'] { color: var(--danger); }
 .result-scope {
   display: inline-flex; gap: 2px;
-  margin: 10px 12px 2px;
+  margin: 12px 14px 4px;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -743,7 +752,7 @@
 .result-scope button {
   border: none; border-radius: calc(var(--radius) - 3px);
   background: transparent; color: var(--muted);
-  padding: 4px 10px; font-size: var(--fs-micro);
+  padding: 5px 12px; font-size: var(--fs-sm);
   cursor: pointer;
 }
 .result-scope button:hover { background: var(--hover-soft); color: var(--text); }

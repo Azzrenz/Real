@@ -409,6 +409,10 @@ export interface Settings {
   model_efforts?: Record<string, string>;
   computer_use?: boolean;
   computer_use_mode?: 'background' | 'drive';
+  /** Agent autonomy: strict / tools / freehand. */
+  agent_mode?: string;
+  /** realGuard reminder interval. */
+  real_guard_interval?: string;
   /** Memory scope: shared = across sessions in one workspace; session = this task only. */
   memory_scope?: string;
   models: string[];
@@ -460,6 +464,8 @@ export interface SettingsUpdate {
   model_effort?: { model: string; effort: string };
   computer_use?: boolean;
   computer_use_mode?: 'background' | 'drive';
+  agent_mode?: string;
+  real_guard_interval?: string;
   /** Memory scope: shared (per workspace) or session (this task only). */
   memory_scope?: string;
   /**

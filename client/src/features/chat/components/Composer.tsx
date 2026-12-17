@@ -230,20 +230,50 @@ export function Composer({
   const [voiceState, setVoiceState] = useState<VoiceState>(() => voiceEngine.getState());
   const voiceRefs = useRef({ value, onChange, onVoiceSend, t });
   voiceRefs.current = { value, onChange, onVoiceSend, t };
+  // 开始聆听那一刻输入框里的底稿：实时预览/定稿都在它下面追加；失败或取消原样恢复
+  const voiceBaseRef = useRef<string | null>(null);
   useEffect(() => {
     setVoiceState(voiceEngine.getState());
+    // 口令前缀：小易（whisper 同音字兜底：小毅/小义/小仪/小依/小译…）；连喊几声也认
+    const splitWake = (text: string) => {
+      const m = text.match(/^(?:(?:[小晓][易艺意亿毅义仪依译益忆翼议逸])[\s,，。.!！、:：]*)+/);
+      if (!m) return { rest: text, wake: false };
+      return { rest: text.slice(m[0].length).trim(), wake: true };
+    };
+    const joinVoice = (base: string, text: string) =>
+      base ? (/[A-Za-z0-9]$/.test(base) ? `${base} ${text}` : `${base}${text}`) : text;
     voiceEngine.bind({
-      onState: setVoiceState,
+      onState: (s) => {
+        if (s === 'listening') {
+          voiceBaseRef.current = voiceRefs.current.value;
+        } else if (s === 'off' && voiceBaseRef.current !== null) {
+          // 没有定稿（出错/取消）就还原原始输入，实时预览的残句不留在输入框里
+          const base = voiceBaseRef.current;
+          voiceBaseRef.current = null;
+          if (voiceRefs.current.value !== base) voiceRefs.current.onChange(base);
+        }
+        setVoiceState(s);
+      },
+      // 边说边显示：整段前缀的当前识别结果直接写进输入框（带口令时只显示口令后的内容）
+      onPartial: (raw) => {
+        if (voiceBaseRef.current === null) return;
+        const text = raw.trim();
+        if (!text) return;
+        const { rest, wake } = splitWake(text);
+        const shown = wake ? rest : text;
+        const base = voiceBaseRef.current;
+        voiceRefs.current.onChange(shown ? joinVoice(base, shown) : base);
+      },
       onTranscript: (raw) => {
         const text = raw.trim();
         if (!text) return;
-        const { value: cur, onChange: change, onVoiceSend: sendVoice, t: tr } = voiceRefs.current;
-        // 口令前缀：小易（连喊几声也认）；同音字按 whisper 常见误写兜一下
-        // 口令前缀：小易（whisper 同音字兜底：小毅/小义/小仪/小依/小译…）；连喊几声也认
-        const m = text.match(/^(?:(?:[小晓][易艺意亿毅义仪依译益忆翼议逸])[\s,，。.!！、:：]*)+/);
-        if (m) {
-          const rest = text.slice(m[0].length).trim();
+        const base = voiceBaseRef.current ?? voiceRefs.current.value;
+        voiceBaseRef.current = null; // 已定稿：off 时不再回滚
+        const { onChange: change, onVoiceSend: sendVoice, t: tr } = voiceRefs.current;
+        const { rest, wake } = splitWake(text);
+        if (wake) {
           if (!rest) {
+            change(base);
             useToastStore.getState().show(tr('我在，说吧：「小易 + 要做的事」'), 'info');
             return;
           }
@@ -251,11 +281,11 @@ export function Composer({
             sendVoice(rest);
             return;
           }
-          change(cur.trim() ? `${cur} ${rest}` : rest);
+          change(joinVoice(base, rest));
           return;
         }
         // 不带口令只填入输入框，不擅自发送
-        change(cur ? (/[A-Za-z0-9]$/.test(cur) ? `${cur} ${text}` : `${cur}${text}`) : text);
+        change(joinVoice(base, text));
         window.requestAnimationFrame(() =>
           document.querySelector<HTMLTextAreaElement>('.chat-input-box textarea')?.focus(),
         );
@@ -274,6 +304,10 @@ export function Composer({
 
   const toggleAutoApprove = useSettings((s) => s.toggleAutoApproveDanger);
 
+  const agentMode = useSettings((s) => s.agentMode);
+
+  const setAgentMode = useSettings((s) => s.setAgentMode);
+
   const fileRef = useRef<HTMLInputElement>(null);
 
   const addFiles = async (files: File[]) => {
@@ -282,7 +316,36 @@ export function Composer({
 
     const { list, rejected } = await mergeAttachments(attachments, files);
 
-    onAttachmentsChange(list);
+    // 行内标记：附件进来时在光标处插一个 [图片1] / [附件1]，模型能按编号对上图和那句话。
+    const used = new Set(
+      attachments.map((a) => Number((a.label ?? '').match(/\d+/)?.[0] ?? 0)).filter(Boolean),
+    );
+    let nextNo = Math.max(0, ...used) + 1;
+    const labels: string[] = [];
+    const marked = list.map((a, i) => {
+      if (i < attachments.length) return a;
+      const mark = a.kind === 'image' ? `[图片${nextNo}]` : `[附件${nextNo}]`;
+      nextNo += 1;
+      labels.push(mark);
+      return { ...a, label: mark };
+    });
+    if (labels.length > 0) {
+      const ta = inputRef && 'current' in inputRef ? inputRef.current : null;
+      const start = ta?.selectionStart ?? value.length;
+      const end = ta?.selectionEnd ?? value.length;
+      const before = value.slice(0, start);
+      const after = value.slice(end);
+      const leftSpace = before && !/\s$/.test(before) ? ' ' : '';
+      const rightSpace = after && !/^\s/.test(after) ? ' ' : '';
+      const next = `${before}${leftSpace}${labels.join(' ')}${rightSpace}${after}`;
+      onChange(next);
+      window.requestAnimationFrame(() => {
+        ta?.focus();
+        const caret = (before + leftSpace + labels.join(' ')).length;
+        ta?.setSelectionRange(caret, caret);
+      });
+    }
+    onAttachmentsChange(marked);
 
     for (const r of rejected) showToast(r, 'error');
 
@@ -742,6 +805,46 @@ export function Composer({
               {t('技能')}
 
             </button>
+
+            <div className="mode-switch" role="group" aria-label={t('Agent 自主档')}>
+
+              {([
+                ['strict', t('稳妥')],
+                ['tools', t('工具全开')],
+                ['freehand', t('全自主')],
+              ] as const).map(([mode, label]) => (
+
+                <button
+
+                  key={mode}
+
+                  type="button"
+
+                  className={agentMode === mode ? 'on' : ''}
+
+                  onClick={() => void setAgentMode(mode)}
+
+                  aria-pressed={agentMode === mode}
+
+                  title={mode === 'strict'
+
+                    ? t('稳妥：完整工具面，危险操作逐次确认')
+
+                    : mode === 'tools'
+
+                      ? t('工具全开：所有工具可用，危险操作自动放行')
+
+                      : t('全自主：只给 run 命令，模型自己决定步骤；realGuard 在改 Real 自身时提醒')}
+
+                >
+
+                  {label}
+
+                </button>
+
+              ))}
+
+            </div>
 
             <button
 

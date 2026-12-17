@@ -22,6 +22,9 @@ pub struct AttachmentInput {
     pub name: String,
     /// data:image/png;base64,xxx 或纯 base64
     pub data_url: String,
+    /// 用户在文字里插入的占位标记（如 `[图片1]`），让模型把图和那句话对上。
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// （入口脏活前置·控制字符清洗）：用户消息里的 C0 控制字符（\x00-\x1f，
@@ -210,8 +213,14 @@ pub async fn chat(
             for (i, att) in atts.iter().enumerate().take(10) {
                 let raw_name = att.name.trim().to_string();
                 let mut data_url = att.data_url.trim().to_string();
+                let label = att.label.as_deref().map(str::trim).filter(|v| !v.is_empty());
                 if raw_name.is_empty() || data_url.is_empty() {
                     continue;
+                }
+                if let Some(mark) = label {
+                    attach_ctx.push(format!(
+                        "用户在本条消息的文字里用 {mark} 指代附件「{raw_name}」——回答时按这个编号对应，不要把 {mark} 当成无关符号。"
+                    ));
                 }
                 // 文件名清洗（防路径穿越/非法字符）—— （拔种子：中文名被洗成
                 let fname = sanitize_attachment_name(&raw_name, i);
@@ -264,7 +273,7 @@ pub async fn chat(
                     attach_ctx.push(format!(
                         "📎 {raw_name}（图片，已保存：{p}）—— **不要用 read 读图片**：read 是文本读取器，只会把像素解成乱码。要再次查看它，请把它作为附件重新发送。"
                     ));
-                    attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url }));
+                    attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url, "label": label }));
                 } else if ext == "svg" {
                     match crate::tools::doc::read_document(&p) {
                         Ok(text) => attach_ctx.push(svg_prompt(&text, &raw_name, &p)),
@@ -273,7 +282,7 @@ pub async fn chat(
 它是**文本 XML**，请直接用 read 读它的源码（不要当成像素图去处理）。"
                         )),
                     }
-                    attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url }));
+                    attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url, "label": label }));
                 } else if crate::tools::doc::is_supported_ext(&ext) {
                     // 文档类：读内容注入模型上下文（截断 6000 字符，防上下文爆炸）
                     match crate::tools::doc::read_document(&p) {
@@ -289,13 +298,13 @@ pub async fn chat(
                             ));
                         }
                     }
-                    attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url }));
+                    attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url, "label": label }));
                 } else {
                     // 其余二进制：给路径，模型自行决定读
                     attach_ctx.push(format!(
                         "📎 {raw_name}（已保存，路径 {p}；需要时用 read 读取）"
                     ));
-                    attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url }));
+                    attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url, "label": label }));
                 }
             }
         }

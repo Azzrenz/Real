@@ -949,3 +949,13 @@ body.is-resizing-h { cursor: ns-resize; user-select: none; }
 
 /* 会话右键菜单里的分隔线 */
 .ctx-sep { height: 1px; margin: 4px 6px; background: var(--border-soft); list-style: none; }
+
+/* 用户消息里的行内图片：跟着 [图片N] 标记落在句子里，而不是全堆到输入框顶部。 */
+.bubble-inline-att {
+  display: inline-flex; vertical-align: middle; margin: 0 3px;
+  width: 58px; height: 42px; padding: 0; overflow: hidden;
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--inset); cursor: zoom-in;
+}
+.bubble-inline-att img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bubble-inline-att:hover { border-color: var(--real); }

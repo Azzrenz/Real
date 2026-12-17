@@ -2,3 +2,5 @@
 .ctx-menu.file-menu { min-width: 176px; }
 .file-menu .ctx-item svg { flex: none; color: var(--muted); }
 .file-menu .ctx-item:hover svg { color: var(--text); }
+
+.ctx-item.danger { color: var(--danger, #d33); }

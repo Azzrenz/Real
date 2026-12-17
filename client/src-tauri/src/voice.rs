@@ -1,7 +1,7 @@
-//! 语音识别桥：把前端录好的 WAV（base64）转给本机 stt_service.py（faster-whisper）。
+//! 语音识别桥：把前端录好的 WAV（base64）转给本机 stt_service.py（SenseVoice int8 ONNX）。
 //!
 //! 服务按需拉起：8947 没人听就 spawn `scripts/voice/.venv/Scripts/python.exe
-//! stt_service.py`。模型（whisper small int8）在该服务首次请求时懒加载，之后
+//! stt_service.py`。模型（SenseVoice int8）在该服务首次请求时懒加载，之后
 //! 常驻内存、单句亚秒级。音频全程不出本机（loopback）。
 
 use std::io::{Read, Write};

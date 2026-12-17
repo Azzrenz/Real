@@ -229,7 +229,7 @@ export function DockPanel() {
         onDoubleClick={() => setWidth(DOCK_PANEL_MIN)}
       />
       <div className="dock-panel-head">
-        <span className="dock-panel-title">{t('结果区')}</span>
+        <span className="dock-panel-title">{t(TABS.find((x) => x.id === tab)?.label ?? '结果区')}</span>
         <span className="dock-head-actions">
           <button
             type="button"

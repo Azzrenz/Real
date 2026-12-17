@@ -27,10 +27,11 @@ import {
   toPayload,
   type Attachment,
 } from './lib/attachments';
-import { useDraftSaver, readDraft, writeDraft, clearDraft, takeStaleDraft } from './hooks/useDraft';
+import { useDraftSaver, readDraft, loadDraft, writeDraft, clearDraft } from './hooks/useDraft';
 import { useChatScroll } from './hooks/useChatScroll';
 import { fmtTime } from '../../shared/lib/format';
 import { CopyButton } from '../../shared/ui/CopyButton';
+import { useTextMenu } from '../../shared/ui/TextContextMenu';
 import type { Message, SseEvent } from '../../services/contracts';
 
 interface Props {
@@ -92,10 +93,14 @@ export function ChatView({ sessionId }: Props) {
   const live = sess?.live ?? null;
   const busy = !!live;
 
-  const [input, setInput] = useState('');
+  // 首帧就从本地副本恢复文字/小附件（大附件随后由 IDB 补齐）；draftSid 保证切换
+  // 会话的那一帧不会把旧会话的输入写进新会话。
+  const initialDraft = useRef(readDraft(sessionId)).current;
+  const [input, setInput] = useState(() => initialDraft?.text ?? '');
   const [sending, setSending] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>(() => initialDraft?.atts ?? []);
+  const [draftSid, setDraftSid] = useState<string | null>(null);
   // 快捷键截的图：新任务页由 App 取走，这里只取会话里的（currentId 存在时才会挂载）。
   const shots = useShotStore((st) => st.shots);
   useEffect(() => {
@@ -109,6 +114,7 @@ export function ChatView({ sessionId }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { textMenu: chatTextMenu, openTextMenu: openChatTextMenu } = useTextMenu();
   const esRef = useRef<EventSource | null>(null);
   const lastEventAtRef = useRef(0);
   const reconnectTriesRef = useRef(0);
@@ -235,7 +241,7 @@ export function ChatView({ sessionId }: Props) {
  // Open the live stream AFTER state is ready: on a local cache hit (rounds persisted
  // per session_id) we only fetch detail for messages (replay:false) and let SSE
  // no full 200-round re-replay. Without a cache: one-time full rebuild.
-  useDraftSaver(sessionId, input, attachments);
+  useDraftSaver(draftSid === sessionId ? sessionId : null, input, attachments);
 
   // 结果区 → 输入框：用户在结果区点"添加到对话"，这里把引用塞回输入框并聚焦。
   const composerRequest = useComposerInput((s) => s.pending);
@@ -280,6 +286,7 @@ export function ChatView({ sessionId }: Props) {
     // erased the first line, the send never fired, and the hand-off died silently.
     // The pendingFirst effect further down is NOT a duplicate: it covers the case where the
     // value lands after this mount. Do not collapse them into one.
+    let cancelled = false;
     const first = useSessionStore.getState().pendingFirst;
     if (first && first.id === sessionId) {
       useSessionStore.getState().setPendingFirst(null);
@@ -288,31 +295,33 @@ export function ChatView({ sessionId }: Props) {
       // Attachments handed off from the start page ride along; drop this line and a file dragged
       // onto the start page is erased the moment the task mounts and the hand-off is half-lost.
       setAttachments(Array.isArray(first.atts) ? (first.atts as Attachment[]) : []);
+      setDraftSid(sessionId);
     } else {
       const d = readDraft(sessionId);
-      setInput(d?.text ?? '');
+      const baseText = d?.text ?? '';
+      setInput(baseText);
       setAttachments(Array.isArray(d?.atts) ? d.atts : []);
+      // 同步副本可能只有文字（大附件在 IDB 里）：异步补齐，但绝不覆盖用户已经改过的内容。
+      // 补全完成后再启用自动保存，避免拿「只有文字」的副本把 IDB 里的附件冲掉。
+      void loadDraft(sessionId)
+        .then((full) => {
+          if (cancelled || !full) return;
+          setInput((cur) => (cur === baseText ? full.text : cur));
+          setAttachments((cur) => {
+            if (cur.length > 0) return cur;
+            const next = Array.isArray(full.atts) ? full.atts : [];
+            return next.length > 0 ? next : cur;
+          });
+        })
+        .finally(() => {
+          if (!cancelled) setDraftSid(sessionId);
+        });
     }
     return () => {
+      cancelled = true;
       closeEvents();
     };
   }, [sessionId]);
-
-  useEffect(() => {
-    const users = (detail?.messages ?? []).filter((m) => m.role === 'user');
-    const lastUser = users.length > 0 ? users[users.length - 1] : undefined;
-    if (!lastUser?.created_at) return;
-    const t = Date.parse(lastUser.created_at);
-    if (!Number.isFinite(t)) return;
-    const d = takeStaleDraft(sessionId, t);
-    if (!d) return;
-    setInput((cur) => (cur === (d.text ?? '') ? '' : cur));
-    setAttachments((cur) =>
-      cur.length > 0 && (d.atts?.length ?? 0) > 0 && cur[0]?.dataUrl === d.atts[0]?.dataUrl
-        ? []
-        : cur,
-    );
-  }, [detail, sessionId]);
 
   /** 任务运行中带附件的那条消息：暂存在这里，busy 落回后自动发出（见下方 effect）。
    *  input 是用户**原样打的字**（text 里可能带 /skill 前缀），失败回滚时要还原它。 */
@@ -791,11 +800,29 @@ export function ChatView({ sessionId }: Props) {
                           maxWidth: '88%',
                         }}
                       >
-                        <UserBubbleText text={a2a.body || (m.content ?? '')} />
+                        <UserBubbleText text={a2a.body || (m.content ?? '')} attachments={attachByMsg[m.id]} />
                       </div>
                     </>
                   ) : (
-                    <div className="msg msg-user"><UserBubbleText text={localUserOf(m.content)} /></div>
+                    <div
+                      className="msg msg-user"
+                      onContextMenu={(e) => openChatTextMenu(e, [
+                        {
+                          label: '复制提问', icon: 'copy',
+                          run: () => void navigator.clipboard.writeText(m.content ?? ''),
+                        },
+                        {
+                          label: '载入输入框编辑', icon: 'pencil',
+                          run: () => {
+                            setInput(m.content ?? '');
+                            setAttachments(parseMessageAttachments(m.item_json));
+                            requestAnimationFrame(() => inputRef.current?.focus());
+                          },
+                        },
+                      ])}
+                    >
+                      <UserBubbleText text={localUserOf(m.content)} attachments={attachByMsg[m.id]} />
+                    </div>
                   )}
                   {(attachByMsg[m.id]?.length ?? 0) > 0 && (() => {
                     const atts = attachByMsg[m.id];
@@ -871,6 +898,7 @@ export function ChatView({ sessionId }: Props) {
       </div>
 
       {skillsOpen && <SkillDialog onClose={() => setSkillsOpen(false)} />}
+      {chatTextMenu}
       <Composer
         value={input}
         onChange={setInput}

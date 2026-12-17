@@ -2,8 +2,17 @@
 
 use crate::config::{Config, LlmMode};
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU8;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+/// 当前 Agent 自主档（0=strict / 1=tools / 2=freehand）；确认门热读，不传 session。
+pub static AGENT_MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_agent_mode(mode: &str) {
+    AGENT_MODE.store(match mode { "tools" => 1, "freehand" => 2, _ => 0 }, Ordering::SeqCst);
+}
+
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
@@ -27,6 +36,10 @@ pub struct RuntimeSettings {
     /// 电脑操作模式：`background`（默认，后台语义通道：UIA 元素 + Pattern，不截屏/不碰鼠标/不抢焦点）
     /// 或 `drive`（接管模式：允许截屏坐标点击与模拟键鼠，需显式切过来才生效）。
     pub computer_use_mode: String,
+    /// Agent 自主档：strict（默认）/ tools（工具面全开）/ freehand（只给 run）。
+    pub agent_mode: String,
+    /// realGuard 提醒间隔：off / 6h / 12h / 24h / 10rounds / stage。
+    pub real_guard_interval: String,
 }
 
 impl RuntimeSettings {
@@ -44,6 +57,8 @@ impl RuntimeSettings {
             model_efforts: HashMap::new(),
             computer_use: true,
             computer_use_mode: "background".into(),
+            agent_mode: "strict".into(),
+            real_guard_interval: "12h".into(),
         }
     }
 
@@ -97,6 +112,21 @@ impl RuntimeSettings {
                     } else {
                         tracing::warn!(value = %v, "computer_use_mode 非法，回退 background");
                         self.computer_use_mode = "background".into();
+                    }
+                }
+                "agent_mode" => {
+                    if matches!(v.as_str(), "strict" | "tools" | "freehand") {
+                        self.agent_mode = v;
+                    } else {
+                        tracing::warn!(value = %v, "agent_mode 非法，回退 strict");
+                        self.agent_mode = "strict".into();
+                    }
+                }
+                "real_guard_interval" => {
+                    if matches!(v.as_str(), "off" | "6h" | "12h" | "24h" | "10rounds" | "stage") {
+                        self.real_guard_interval = v;
+                    } else {
+                        self.real_guard_interval = "12h".into();
                     }
                 }
                 _ => {

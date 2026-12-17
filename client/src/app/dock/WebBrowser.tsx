@@ -3,6 +3,8 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { Icon } from '../../shared/ui/icons';
 import { useT } from '../../shared/i18n';
 import { resolveLocalPath } from '../../shared/lib/openResults';
+import { openExternal, openPathExternal, revealInFolder } from '../../shared/lib/openExternal';
+import { useTextMenu } from '../../shared/ui/TextContextMenu';
 import { useDockPanel } from './dockPanelStore';
 import type { ChangedFile } from './changedFiles';
 
@@ -32,6 +34,7 @@ export function WebBrowser({ suggestions }: { suggestions: ChangedFile[] }) {
   const activeId = useDockPanel((s) => s.webActiveId);
   const openWeb = useDockPanel((s) => s.openWeb);
   const closeWeb = useDockPanel((s) => s.closeWeb);
+  const { textMenu, openTextMenu } = useTextMenu();
   const navigateWeb = useDockPanel((s) => s.navigateWeb);
   const webBack = useDockPanel((s) => s.webBack);
   const webForward = useDockPanel((s) => s.webForward);
@@ -61,7 +64,24 @@ export function WebBrowser({ suggestions }: { suggestions: ChangedFile[] }) {
       <div className="wb-tabs" role="tablist" aria-label={t('网页页签')}>
         {tabs.map((w) => (
           <span key={w.id} className={`wb-tab${w.id === activeId ? ' on' : ''}`}>
-            <button type="button" className="wb-tab-name" onClick={() => openWeb(w.path)} title={w.path}>
+            <button
+              type="button"
+              className="wb-tab-name"
+              onClick={() => openWeb(w.path)}
+              onContextMenu={(e) => openTextMenu(e, [
+                { label: '复制地址', icon: 'copy', run: () => void navigator.clipboard.writeText(w.path) },
+                {
+                  label: '在外部打开', icon: 'external',
+                  run: () => void (isHttp(w.path) ? openExternal(w.path) : openPathExternal(w.path)),
+                },
+                ...(!isHttp(w.path) ? [{
+                  label: '打开所在文件夹', icon: 'folder',
+                  run: () => void revealInFolder(w.path),
+                }] : []),
+                { label: '关闭这个页签', icon: 'x', separatorBefore: true, run: () => closeWeb(w.id) },
+              ])}
+              title={w.path}
+            >
               {titleOf(w.path)}
             </button>
             <button
@@ -126,6 +146,20 @@ export function WebBrowser({ suggestions }: { suggestions: ChangedFile[] }) {
           placeholder={t('本地路径或网址')}
           spellCheck={false}
           onChange={(e) => setAddr(e.target.value)}
+          onContextMenu={(e) => openTextMenu(e, [
+            { label: '复制地址', icon: 'copy', run: () => void navigator.clipboard.writeText(addr) },
+            {
+              label: '在外部浏览器打开', icon: 'external',
+              run: () => {
+                if (isHttp(addr)) void openExternal(addr);
+                else if (addr.trim()) void openPathExternal(addr.trim());
+              },
+            },
+            ...(!isHttp(addr) && addr.trim() ? [{
+              label: '打开所在文件夹', icon: 'folder',
+              run: () => void revealInFolder(addr.trim()),
+            }] : []),
+          ])}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter') void go();
@@ -168,6 +202,7 @@ export function WebBrowser({ suggestions }: { suggestions: ChangedFile[] }) {
           </ul>
         </div>
       )}
+      {textMenu}
     </div>
   );
 }

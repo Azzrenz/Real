@@ -6,25 +6,30 @@ import { useSessionStore } from '../../sessions/store/sessionStore';
 // The panel keeps the newest RENDER_WINDOW items mounted; "load earlier" grows
 const RENDER_WINDOW = 60;
 
-// ── 滚动：只有一条规则（容器模型）──────────────────────────────────────────────
-//  · 新消息发送 = 给这轮定一个「锚点」：新提问落在视口上方 1/3 处；内容不够长时用
-//    **尾部留白**补足可达距离，留白随内容长高逐帧缩小，内容超过一屏后自然归 0；
-//  · 时刻**贴底**：只要用户没有主动往上滚，每次内容变高/变矮（流式输出、推理折叠、
-//    工具卡、答案落版…）都由 ResizeObserver 同步把 scrollTop 写到最底。
-//    ⇒ 新内容永远在输入框上方不被埋；内容变矮（折叠）时贴底会把下方内容钉在原屏幕位置；
-//  · 只有用户意图能解除贴底（向上滚轮 / 触摸下滑 / ↑ PgUp Home / 向上拖滚动条），
-//    滚回底部（距底 ≤ 8px）或点「回到底部」自动恢复。
-//  · 没有任何弹簧/延迟补间：贴底写入是同步的（滞后 = 内容被拖到视口外）；
-//    折叠本身已有逐帧高度动画，缓冲交给动画，不交给滚动。
-//  · 「加载更早」只由按钮显式触发（长会话自动加载会重放上万事件，把视口顶飞）。
+// ── 滚动：固定阅读位 + 翻页上滚（容器模型 v2，2026-12-16 晚）──────────────────
+// 规则只有三条：
+//  1) **内容从固定位置往下长**：流式输出/工具卡落版/答案增长时 scrollTop 不动；
+//     内容在视口里自己向下铺，读者视线不被打扰（不再每帧把整屏往上顶）。
+//  2) **折叠只收上方、不滚动**：内容变矮（推理收起 / 收尾折叠）一律不改 scrollTop——
+//     折痕标题留在原位，下面的内容被「吸」上去填满空位；绝不把上方内容往下推。
+//  3) **尾边一过安全线就缓慢跟随**：内容底边越过视口底部上方安全线（底部 64px 内边距之前）
+//     约 12px 就缓入缓出上滚同一距离（短距离 0.16s 起、长距离最多 1.15s），不攒到 2/3 屏——
+//     否则运行中/思考折叠后新回答会在输入框上方的缓冲带里被裁掉一大截，看起来"没自动滚"。
+//     因此滚动是连续的慢速跟随，而不会整屏瞬移；只有用户主动上滚才暂停。
+// 另外：发送时新提问锚在视口上 1/3（不够长用尾部留白补，随内容长高自然归零）；
+// **任务收尾后恢复旧观感**：折叠动画跑完（约 0.7s）清掉折叠预留的底部空白（heightFloor），
+// 贴底状态下滑到真正的答复末尾——不会滚完还留一大片可滚的空白；之后手动收起/展开过程
+// 也不再重新撑出空白（roundEndedRef），只有用户主动上回看才不打扰其视线。
+// 只有用户意图（向上滚轮/触摸下滑/↑PgUp Home/上拖滚动条）会暂停自动翻页，滚回底部恢复；
+// 「加载更早」显式点按钮，按首条可见消息锚定，不自动加载。
 const NEAR_BOTTOM_PX = 8;
-// 发送后新提问停在视口从上往下 1/3 处（上方留白不足由尾部留白兜住）
 const ANCHOR_RATIO = 1 / 3;
-// 一次内容增长超过这个量（大段回答落版/换格式/大工具卡插入）不瞬移：给一段 ≤360ms 的
-// 缓出滑行「自动往上滚」，避免整屏一帧跳走；日常流式小增量仍逐帧同步落底。
-const BIG_JUMP_PX = 44;
-// 滑行限速：每帧最多前进 36px（约两行字），大增量也只是一段匀速上滚，不是一帧消失
-const CHASE_MAX_STEP = 36;
+// 尾边跟随触发：内容底边越过安全线（视口底 − 底部内边距）超过这么多像素就开始缓动跟随。
+// 安全线以下还有 body 的 64px padding 缓冲，所以 12px 触发时正文离输入框仍有约 52px，不会被盖住。
+const PAGE_MIN_TRIGGER = 12;
+const PAGE_ANIM_MIN_MS = 160;
+const PAGE_ANIM_BASE_MS = 140;
+const PAGE_ANIM_MAX_MS = 1150;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -46,7 +51,6 @@ function insideInnerScroller(target: EventTarget | null, root: HTMLElement): boo
   return false;
 }
 
-// Scroll ownership of the chat body: anchor-on-send + sticky bottom container.
 export function useChatScroll<TItem>({
   bodyRef,
   flowRef,
@@ -60,63 +64,44 @@ export function useChatScroll<TItem>({
   live: Round | null;
   lastUserMsgId: string;
 }) {
+  /** 自动跟随（翻页）开关：仅用户主动往上滚会关，滚回底部恢复。 */
   const stickRef = useRef(true);
-  /** 锚点：新提问应停在的 scrollTop（文档坐标）。null = 老会话/重置，无留白、纯贴底。 */
+  /** 初始载入 / 重放期间直接贴底（不触发翻页动画）；发消息、live 起来或载入窗口结束即结束。 */
+  const snapRef = useRef(true);
+  /** 载入期贴底的截止时间：历史回放结束后自动回到「固定阅读位 + 翻页」规则，避免看老会话时永远贴底。 */
+  const snapUntilRef = useRef(0);
+  /** 发送锚点：新提问停在的 scrollTop（文档坐标）。null = 无留白。 */
   const anchorRef = useRef<number | null>(null);
-  /** 当前加在 .chat-flow 上的尾部留白像素（唯一改 padding 的地方）。 */
+  /** 当前加在 .chat-flow 上的尾部留白（唯一改 padding 的地方）。 */
   const padRef = useRef(0);
-  /** 最近一次由我们写入的 scrollTop：onBodyScroll 用它区分「用户往上滚」与「被夹紧」。 */
   const lastSetRef = useRef(-1);
+  /** 折叠前的稳定 scrollTop（含用户手动滚到的位置）：折叠被浏览器夹紧后按它还原。 */
+  const lastTopRef = useRef(-1);
   const pendingAnchorRef = useRef(false);
-  /** 大增量滑行（缓出）状态：起点 scrollTop、开始时间、时长、rAF id */
-  const chaseStartRef = useRef(0);
-  const chaseT0Ref = useRef(0);
-  const chaseDurRef = useRef(0);
-  const chaseRafRef = useRef(0);
-  /** 只有「一轮结束」这一小段时间允许大增量滑行（收尾折叠/答案落版不整屏跳）；
-   *  运行中一律即时贴底 —— 流式内容绝不允许滞后埋在输入框下。 */
-  const smoothUntilRef = useRef(0);
-  const prevLiveRef = useRef(!!live);
+  /** 上一次结算时的自然内容高度（不含尾部留白）：判增减用。 */
+  const lastNaturalRef = useRef(-1);
+  /**
+   * 折叠预留的尾部高度地板（总 scrollHeight，含留白）：内容变矮时把 scrollHeight 撑回原值，
+   * 浏览器就不再夹紧 scrollTop —— 折痕/上方内容钉在原位，下方内容向上补位，空白留在底部
+   * （新内容往下长时自动填掉）；随内容长高自然归零，不做整体清除、不产生回跳。
+   */
+  const heightFloorRef = useRef(0);
+  /** 本轮已收尾归位：之后的手动展开/收起（shrank）不再预留底部空白（否则一折就留一大片）。 */
+  const roundEndedRef = useRef(false);
 
-  const cancelChase = () => {
-    if (chaseRafRef.current) {
-      cancelAnimationFrame(chaseRafRef.current);
-      chaseRafRef.current = 0;
+  // 翻页滑行
+  const revealTimerRef = useRef(0);
+  const glideRafRef = useRef(0);
+  const glideFromRef = useRef(0);
+  const glideToRef = useRef(0);
+  const glideT0Ref = useRef(0);
+  const glideDurRef = useRef(0);
+
+  const cancelGlide = () => {
+    if (glideRafRef.current) {
+      cancelAnimationFrame(glideRafRef.current);
+      glideRafRef.current = 0;
     }
-  };
-
-  /** 从 from 滑向当前最底（缓出二次）；每帧重新读 max —— 滑行途中内容长高/折叠都跟得上。 */
-  const startChase = (from: number, diff: number) => {
-    cancelChase();
-    chaseStartRef.current = from;
-    chaseT0Ref.current = performance.now();
-    chaseDurRef.current = Math.min(360, 90 + diff * 0.28);
-    const step = (now: number) => {
-      const el = bodyRef.current;
-      if (!el || !stickRef.current) {
-        chaseRafRef.current = 0;
-        return;
-      }
-      const t = Math.min(1, (now - chaseT0Ref.current) / chaseDurRef.current);
-      const ease = 1 - (1 - t) * (1 - t);
-      const max = Math.max(0, el.scrollHeight - el.clientHeight);
-      const prev = el.scrollTop;
-      const target = chaseStartRef.current + (max - chaseStartRef.current) * ease;
-      let next = prev + (target - prev);
-      if (next - prev > CHASE_MAX_STEP) next = prev + CHASE_MAX_STEP;
-      if (next > max) next = max;
-      if (next - prev > 0.5) el.scrollTop = next;
-      lastSetRef.current = el.scrollTop;
-      // 到点后若限速还没追上（大增量），继续以每帧 ≤36px 走完，绝不最后一步瞬移
-      if (t < 1 || Math.abs(max - el.scrollTop) > 1.5) {
-        chaseRafRef.current = requestAnimationFrame(step);
-      } else {
-        el.scrollTop = max;
-        lastSetRef.current = el.scrollTop;
-        chaseRafRef.current = 0;
-      }
-    };
-    chaseRafRef.current = requestAnimationFrame(step);
   };
 
   const applyPad = (pad: number) => {
@@ -127,40 +112,192 @@ export function useChatScroll<TItem>({
     if (f.style.paddingBottom !== v) f.style.paddingBottom = v;
   };
 
+  /** 缓动跟随：从当前 scrollTop 缓入缓出上滚 `roll` px（短距离快起、长距离慢收，卡底不出白）。 */
+  const startGlide = (el: HTMLDivElement, roll: number) => {
+    cancelGlide();
+    const start = el.scrollTop;
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    const end = Math.min(max, start + roll);
+    if (end - start < 4) return;
+    const rollPx = end - start;
+    const dur = Math.min(
+      PAGE_ANIM_MAX_MS,
+      Math.max(PAGE_ANIM_MIN_MS, Math.round(PAGE_ANIM_BASE_MS + rollPx * 2.0)),
+    );
+    glideFromRef.current = start;
+    glideToRef.current = end;
+    glideT0Ref.current = performance.now();
+    glideDurRef.current = dur;
+    const step = (now: number) => {
+      const e = bodyRef.current;
+      if (!e || !stickRef.current) {
+        glideRafRef.current = 0;
+        return;
+      }
+      const t = Math.min(1, (now - glideT0Ref.current) / glideDurRef.current);
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const maxNow = Math.max(0, e.scrollHeight - e.clientHeight);
+      const pos = Math.min(
+        glideFromRef.current + (glideToRef.current - glideFromRef.current) * ease,
+        maxNow,
+      );
+      if (Math.abs(pos - e.scrollTop) > 0.3) e.scrollTop = pos;
+      lastSetRef.current = e.scrollTop;
+      lastTopRef.current = e.scrollTop;
+      if (t < 1) {
+        glideRafRef.current = requestAnimationFrame(step);
+      } else {
+        glideRafRef.current = 0;
+        lastNaturalRef.current = e.scrollHeight - padRef.current;
+        maybePageRoll(); // 滑行途中新内容又越过安全线 ⇒ 接着追下一段
+      }
+    };
+    glideRafRef.current = requestAnimationFrame(step);
+  };
+
+  /** 轮次结束：把最后那一截还没翻上来尾巴慢慢滚出来（用户没上滚时）。 */
+  const revealTail = () => {
+    const el = bodyRef.current;
+    if (!el || !stickRef.current || glideRafRef.current || snapRef.current) return;
+    const H = el.clientHeight;
+    if (H <= 0) return;
+    const pad = padRef.current;
+    const natural = el.scrollHeight - pad;
+    const pb = parseFloat(getComputedStyle(el).paddingBottom) || 0;
+    let contentBottomDoc = natural - pb;
+    const flow = flowRef.current;
+    if (flow) {
+      const br = el.getBoundingClientRect();
+      const fr = flow.getBoundingClientRect();
+      contentBottomDoc = el.scrollTop + (fr.bottom - br.top) - pad;
+    }
+    const hidden = contentBottomDoc - (el.scrollTop + H - pb);
+    if (hidden > 12) startGlide(el, hidden);
+  };
+
   /**
-   * 唯一结算入口：
-   *  1) 有锚点时把尾部留白调到「A + H − 自然高度」（内容长够就自然为 0）；
-   *  2) 贴底状态把 scrollTop 同步写到最底。
-   * 内容变矮时的浏览器夹紧不算用户意图：夹紧后 dist≈0，贴底保持。
+   * 本轮收尾（折叠动画已跑完）：清掉 heightFloor 预留的大片底部空白，只保留发送锚点仍需要的
+   * 部分（长会话为 0）；仍贴底就滑到答复真正末尾（沿用 revealTail 的缓动），恢复旧观感。
+   * 用户已上滚回看（!stick）时只清空白，不动其 scrollTop。
+   */
+  const finishRound = () => {
+    const el = bodyRef.current;
+    roundEndedRef.current = true;
+    if (!el) return;
+    cancelGlide();
+    heightFloorRef.current = 0;
+    const H = el.clientHeight;
+    if (H > 0) {
+      const natural = el.scrollHeight - padRef.current;
+      const A = anchorRef.current;
+      const needPad = A != null ? Math.max(0, A + H - natural) : 0;
+      if (Math.abs(needPad - padRef.current) > 0.5) applyPad(needPad);
+      // 读一次 scrollHeight 触发重排，确保下面的坐标与夹紧后的 scrollTop 一致
+      const max = Math.max(0, el.scrollHeight - H);
+      if (stickRef.current && el.scrollTop > max) {
+        el.scrollTop = max;
+        lastSetRef.current = max;
+        lastTopRef.current = max;
+      }
+      lastNaturalRef.current = el.scrollHeight - padRef.current;
+    }
+    if (!stickRef.current) return;
+    revealTail();
+  };
+
+  /** 内容底边越过安全线？越过就缓慢上滚追上（滑行途中/非自动/停靠中不触发）。 */
+  const maybePageRoll = () => {
+    const el = bodyRef.current;
+    if (!el || !stickRef.current || glideRafRef.current || snapRef.current) return;
+    const H = el.clientHeight;
+    if (H <= 0) return;
+    const pad = padRef.current;
+    const natural = el.scrollHeight - pad;
+    const pb = parseFloat(getComputedStyle(el).paddingBottom) || 0;
+    let contentBottomDoc = natural - pb;
+    const flow = flowRef.current;
+    if (flow) {
+      const br = el.getBoundingClientRect();
+      const fr = flow.getBoundingClientRect();
+      contentBottomDoc = el.scrollTop + (fr.bottom - br.top) - pad;
+    }
+    const hidden = contentBottomDoc - (el.scrollTop + H - pb);
+    if (hidden < PAGE_MIN_TRIGGER) return; // 还在安全区内：原地继续往下长
+    if (prefersReducedMotion()) {
+      const max = Math.max(0, el.scrollHeight - H);
+      el.scrollTop = Math.min(max, el.scrollTop + hidden);
+      lastSetRef.current = el.scrollTop;
+      lastTopRef.current = el.scrollTop;
+    } else {
+      startGlide(el, hidden);
+    }
+  };
+
+  /**
+   * 唯一结算入口。RO 在布局后、绘制前调用：
+   *  - 锚点留白按「A + H − 自然高度」保持；
+   *  - 自然高度变矮（折叠）→ 只记新高度，**不动 scrollTop**（上方内容不往下滚）；
+   *  - 自然高度变高（流式/落版）→ 底边越过安全线就缓动上滚跟随，否则原地往下长。
    */
   const settle = () => {
     const el = bodyRef.current;
     if (!el) return;
-    const A = anchorRef.current;
-    if (A != null) {
-      const base = el.scrollHeight - padRef.current;
-      applyPad(Math.max(0, A + el.clientHeight - base));
-    } else if (padRef.current !== 0) {
-      applyPad(0);
+    const H = el.clientHeight;
+    if (H <= 0) {
+      lastNaturalRef.current = el.scrollHeight - padRef.current;
+      return;
     }
-    if (stickRef.current) {
-      const max = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (chaseRafRef.current) {
-        // 正在滑行：目标每帧由 chase step 重新读 max，这里不抢写
+    // ── 1) 量自然高度（不含尾部留白，留白只在 flow 末尾，不影响前面内容坐标）──
+    const padOld = padRef.current;
+    const natural = el.scrollHeight - padOld;
+    const prev = lastNaturalRef.current;
+    const grew = prev >= 0 && natural > prev + 0.5;
+    const shrank = prev >= 0 && natural < prev - 0.5;
+    lastNaturalRef.current = natural;
+    // ── 2) 折叠：把总高度地板抬到折叠前，靠底部留白顶住 scrollHeight（scrollTop 不被夹紧）──
+    // 仅运行中/收尾折叠动画期间保留；收尾归位后用户手动收起过程不再撑空白。
+    if (shrank && prev >= 0 && !roundEndedRef.current) {
+      heightFloorRef.current = Math.max(heightFloorRef.current, prev + padOld);
+    }
+    // ── 3) 尾部留白 = max(发送锚点需要, 折叠预留地板) − 自然高度 ──
+    const A = anchorRef.current;
+    const targetTotal = Math.max(
+      A != null ? A + H : 0,
+      heightFloorRef.current,
+    );
+    const needPad = Math.max(0, targetTotal - natural);
+    if (Math.abs(needPad - padOld) > 0.5) applyPad(needPad);
+
+    if (snapRef.current) {
+      if (performance.now() >= snapUntilRef.current) {
+        snapRef.current = false; // 载入期结束：后续增长走下面的翻页规则
       } else {
-        const diff = max - el.scrollTop;
-        if (
-          diff > BIG_JUMP_PX &&
-          performance.now() < smoothUntilRef.current &&
-          !prefersReducedMotion()
-        ) {
-          startChase(el.scrollTop, diff);
-        } else {
-          if (Math.abs(diff) > 0.5) el.scrollTop = max;
+        if (stickRef.current) {
+          const max = Math.max(0, el.scrollHeight - H);
+          if (Math.abs(el.scrollTop - max) > 0.5) el.scrollTop = max;
           lastSetRef.current = el.scrollTop;
+          lastTopRef.current = el.scrollTop;
         }
+        return;
       }
     }
+    if (shrank) {
+      // 折叠不滚动：尾部留白把 scrollHeight 撑回原值后，按折叠前的稳定位置还原 scrollTop
+      // （布局变矮那一瞬浏览器可能已经把 scrollTop 夹紧，这里拉回来）；
+      // 折痕标题钉在原屏幕位置，下面的内容向上补位，空白留在底部等新内容往下长。
+      if (glideRafRef.current) cancelGlide();
+      const want = lastTopRef.current;
+      if (want >= 0) {
+        const maxNow = Math.max(0, el.scrollHeight - H);
+        const target = Math.min(want, maxNow);
+        if (Math.abs(el.scrollTop - target) > 0.5) el.scrollTop = target;
+      }
+      lastSetRef.current = el.scrollTop;
+      lastTopRef.current = el.scrollTop;
+      return;
+    }
+    if (!stickRef.current || glideRafRef.current || !grew) return;
+    maybePageRoll();
   };
 
   /** 把刚发出的本地用户气泡锚到视口上方 1/3 处。找不到本地气泡（还没画出来）返回 false。 */
@@ -175,23 +312,28 @@ export function useChatScroll<TItem>({
     const b = target.getBoundingClientRect();
     const docTop = el.scrollTop + (b.top - c.top);
     const A = Math.max(0, Math.round(docTop - el.clientHeight * ANCHOR_RATIO));
-    // 清旧留白后按自然高度重新量
+    heightFloorRef.current = 0; // 新一轮发送：清掉上一轮的折叠预留
+    roundEndedRef.current = false; // 新一轮开始：恢复折叠留位（直到本轮收尾归位）
     applyPad(0);
     const base = el.scrollHeight;
     const need = Math.max(0, A + el.clientHeight - base);
     applyPad(need);
-    cancelChase();
     anchorRef.current = A;
     stickRef.current = true;
+    snapRef.current = false;
+    cancelGlide();
     const max = Math.max(0, el.scrollHeight - el.clientHeight);
     el.scrollTop = Math.min(A, max);
     lastSetRef.current = el.scrollTop;
+    lastTopRef.current = el.scrollTop;
+    lastNaturalRef.current = el.scrollHeight - padRef.current;
     return true;
   };
 
   /** 发给 ChatView：本轮发送后调用；等新气泡挂到 DOM 的下一帧由 layout effect 落锚。 */
   const requestAnchor = useCallback(() => {
     pendingAnchorRef.current = true;
+    snapRef.current = false;
   }, []);
 
   useLayoutEffect(() => {
@@ -231,6 +373,10 @@ export function useChatScroll<TItem>({
     const body = bodyRef.current;
     if (!body) return;
     loadingEarlierRef.current = true;
+    // 回看历史：先暂停自动翻页，由下面的锚点还原接管位置
+    stickRef.current = false;
+    snapRef.current = false;
+    cancelGlide();
     const prevH = body.scrollHeight;
     const prevTop = body.scrollTop;
     // 取视口顶部第一条「内容」元素（跳过加载按钮）做锚点。
@@ -262,6 +408,7 @@ export function useChatScroll<TItem>({
           const d = el.scrollHeight - prevH;
           if (Math.abs(d) > 0.5) el.scrollTop = prevTop + d;
         }
+        lastSetRef.current = el.scrollTop;
       };
       requestAnimationFrame(() => {
         apply();
@@ -289,22 +436,28 @@ export function useChatScroll<TItem>({
   const onBodyScroll = () => {
     const el = bodyRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    const dist = max - el.scrollTop;
     if (dist <= NEAR_BOTTOM_PX) {
-      // 回到底部：恢复贴底（内容变矮被浏览器夹紧也落在这里，贴底状态不变）
+      // 滚回最底：恢复自动跟随（内容越过安全线就缓动跟随）
       if (!stickRef.current) {
         stickRef.current = true;
-        settle();
+        snapRef.current = false;
       }
-    } else if (el.scrollTop < lastSetRef.current - 4) {
-      // 比我们写入的位置更靠上，且不在底部 ⇒ 用户拖滚动条/键盘/惯性回看
+    } else if (!glideRafRef.current && el.scrollTop < lastSetRef.current - 2) {
+      // 比我们写入的位置更靠上 ⇒ 用户主动上滚回看：暂停自动翻页
       stickRef.current = false;
-      cancelChase();
+      snapRef.current = false;
+      cancelGlide();
+    }
+    // 稳定位置只在「前进/程序滚动/用户上滚」时记录；折叠被浏览器临时夹紧（dist=0 但比上次写入小）
+    // 不能覆盖它，否则 RO 还原时找不回折叠前的位置
+    if (!stickRef.current || glideRafRef.current || el.scrollTop >= lastSetRef.current - 0.5) {
+      lastTopRef.current = el.scrollTop;
     }
     setShowJumpDown(dist > 320);
   };
 
-  // 内容/视口任何变化 → 结算（RO 在布局后、绘制前触发，写 scrollTop 不会等下一帧）
   useEffect(() => {
     const flow = flowRef.current;
     const body = bodyRef.current;
@@ -314,17 +467,15 @@ export function useChatScroll<TItem>({
     if (body) ro.observe(body);
     settle();
 
-    // ---- 用户意图解除贴底（只有这些操作会松开吸底）----
+    // ---- 只有用户意图能解除自动翻页 ----
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.deltaY >= 0) return;
       if (body && insideInnerScroller(e.target, body)) return; // 内部小窗自己滚，不算主容器
       stickRef.current = false;
-      releaseChase();
+      snapRef.current = false;
+      cancelGlide();
     };
     let touchY = 0;
-    const releaseChase = () => {
-      cancelChase();
-    };
     const onTouchStart = (e: TouchEvent) => {
       touchY = e.touches[0]?.clientY ?? 0;
     };
@@ -333,7 +484,8 @@ export function useChatScroll<TItem>({
       const y = e.touches[0]?.clientY ?? 0;
       if (y > touchY + 2) {
         stickRef.current = false; // 手指下移 ⇒ 内容上滚（回看历史）
-        releaseChase();
+        snapRef.current = false;
+        cancelGlide();
       }
       touchY = y;
     };
@@ -354,7 +506,8 @@ export function useChatScroll<TItem>({
         (e.key === ' ' && e.shiftKey);
       if (up) {
         stickRef.current = false;
-        releaseChase();
+        snapRef.current = false;
+        cancelGlide();
       }
     };
     if (body) {
@@ -365,41 +518,74 @@ export function useChatScroll<TItem>({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       ro.disconnect();
-      cancelChase();
+      cancelGlide();
       if (body) {
         body.removeEventListener('wheel', onWheel);
         body.removeEventListener('touchstart', onTouchStart);
         body.removeEventListener('touchmove', onTouchMove);
       }
       window.removeEventListener('keydown', onKeyDown);
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = 0;
     };
   }, []);
 
-  // live 状态 / 条目数变化也结算一次（个别内容替换高度不变时 RO 不触发）
+  // live 起来 ⇒ 结束载入期贴底（载入已完成）；条目数变化也结算一次
+  const prevLiveRef = useRef(!!live);
   useEffect(() => {
-    const was = prevLiveRef.current;
     const now = !!live;
+    if (now && !prevLiveRef.current) {
+      snapRef.current = false;
+      roundEndedRef.current = false;
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = 0;
+      cancelGlide();
+      const el = bodyRef.current;
+      lastNaturalRef.current = el ? el.scrollHeight - padRef.current : -1;
+    }
+    if (!now && prevLiveRef.current) {
+      // 收尾折叠动画最长约 670ms（40 帧 × 16.7ms）；等它收完再清掉折叠预留的空白并把
+      // 结尾藏出底部的那一截慢慢翻出来（收尾后不再留下可滚的大片空白）。
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = window.setTimeout(() => {
+        revealTimerRef.current = 0;
+        finishRound();
+      }, 760);
+    }
     prevLiveRef.current = now;
-    if (was && !now) smoothUntilRef.current = performance.now() + 1200;
     settle();
   }, [live, items.length]);
 
   const resetScrollState = () => {
     setShowJumpDown(false);
-    cancelChase();
-    smoothUntilRef.current = 0;
+    clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = 0;
     pendingAnchorRef.current = false;
     anchorRef.current = null;
     stickRef.current = true;
+    snapRef.current = true;
+    snapUntilRef.current = performance.now() + 2600;
+    cancelGlide();
+    clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = 0;
+    heightFloorRef.current = 0;
+    roundEndedRef.current = !live;
     applyPad(0);
     lastSetRef.current = -1;
+    lastTopRef.current = -1;
+    lastNaturalRef.current = -1;
   };
 
   const jumpToBottom = (immediate = false) => {
-    cancelChase();
+    clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = 0;
+    cancelGlide();
     anchorRef.current = null;
     pendingAnchorRef.current = false;
     stickRef.current = true;
+    snapRef.current = false;
+    heightFloorRef.current = 0;
+    if (!live) roundEndedRef.current = true;
     applyPad(0);
     const el = bodyRef.current;
     if (!el) return;
@@ -407,9 +593,13 @@ export function useChatScroll<TItem>({
     if (immediate || prefersReducedMotion()) {
       el.scrollTop = max;
       lastSetRef.current = el.scrollTop;
-      return;
+      lastTopRef.current = el.scrollTop;
+    } else {
+      el.scrollTo({ top: max, behavior: 'smooth' });
+      lastSetRef.current = el.scrollTop;
+      lastTopRef.current = el.scrollTop;
     }
-    el.scrollTo({ top: max, behavior: 'smooth' });
+    lastNaturalRef.current = el.scrollHeight - padRef.current;
   };
 
   return {

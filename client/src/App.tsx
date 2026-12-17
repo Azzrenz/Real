@@ -5,6 +5,7 @@ import { SessionSidebar } from './features/sessions/components/SessionSidebar';
 import { ChatView } from './features/chat/ChatView';
 import { Composer } from './features/chat/components/Composer';
 import type { Attachment } from './features/chat/lib/attachments';
+import { useDraftSaver, readDraft, loadDraft, writeDraft, clearDraft, START_DRAFT_ID } from './features/chat/hooks/useDraft';
 import { HeadDock } from './features/chat/components/HeadDock';
 import { SettingsPanel } from './features/settings/components/SettingsPanel';
 import { SkillDialog } from './app/SkillDialog';
@@ -97,13 +98,37 @@ export default function App() {
   const sessionTitle = useSessionStore((s) =>
     s.currentId ? (s.sessions.find((x) => x.id === s.currentId)?.title ?? '') : '',
   );
-  const [startText, setStartText] = useState('');
-  const [startAtts, setStartAtts] = useState<Attachment[]>([]);
+  // 起始页输入框（还没建任务）同样按草稿持久化：HMR / 刷新 / 切去别的任务再回来都不丢。
+  const [startDraft0] = useState(() => readDraft(START_DRAFT_ID));
+  const [startText, setStartText] = useState(() => startDraft0?.text ?? '');
+  const [startAtts, setStartAtts] = useState<Attachment[]>(() => startDraft0?.atts ?? []);
+  const [startDraftReady, setStartDraftReady] = useState(false);
   const shots = useShotStore((st) => st.shots);
-  const [startSkills, setStartSkills] = useState<string[]>([]);
+  const [startSkills, setStartSkills] = useState<string[]>(() => startDraft0?.skills ?? []);
   const [starting, setStarting] = useState(false);
   const startInputRef = useRef<HTMLTextAreaElement>(null);
   const resultsOpen = useDockPanel((s) => s.open);
+  useEffect(() => {
+    let alive = true;
+    const baseText = startDraft0?.text ?? '';
+    void loadDraft(START_DRAFT_ID)
+      .then((full) => {
+        if (!alive || !full) return;
+        setStartText((cur) => (cur === baseText ? full.text : cur));
+        setStartAtts((cur) => (cur.length > 0 ? cur : (full.atts ?? cur)));
+        setStartSkills((cur) => (cur.length > 0 ? cur : (full.skills ?? cur)));
+      })
+      .finally(() => {
+        if (alive) setStartDraftReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [startDraft0]);
+
+  // 补全（含 IDB 大附件）之后再启用自动保存，避免拿只有文字的副本把附件冲掉。
+  useDraftSaver(startDraftReady ? START_DRAFT_ID : null, startText, startAtts, startSkills);
+
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -257,6 +282,7 @@ export default function App() {
     setStartText('');
     setStartAtts([]);
     setStartSkills([]);
+    clearDraft(START_DRAFT_ID);
     setStarting(true);
     void newTask(text, atts)
       .catch((e) => {
@@ -264,6 +290,7 @@ export default function App() {
         setStartText(typed);
         setStartAtts(atts);
         setStartSkills(skills);
+        writeDraft(START_DRAFT_ID, typed, atts, skills, true);
         useToastStore.getState().show((e as Error).message || t('发送失败'), 'error');
       })
       .finally(() => setStarting(false));

@@ -13,6 +13,7 @@ pub mod health;
 pub mod mcp;
 pub mod memory;
 pub mod origin_guard;
+pub mod real_guard;
 pub mod reveal;
 pub mod rooms;
 pub mod schedule;
@@ -111,6 +112,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/skills/install", post(skills::install_skill))
         .route("/api/skills/{name}/enabled", post(skills::set_skill_enabled))
         .route("/api/skills/{name}/open", post(skills::open_skill_dir))
+        .route("/api/real-guard/snapshots", get(real_guard::snapshots))
+        .route("/api/real-guard/preflight", post(real_guard::preflight))
+        .route("/api/real-guard/rollback", post(real_guard::rollback))
         .route("/api/reveal", post(reveal::reveal_path))
         .route("/api/skills/{name}/raw", get(skills::skill_raw))
         // 项目进度卡（交接班）：按会话取工作区，不接前端传来的任意路径

@@ -1,7 +1,7 @@
 // 语音输入引擎：Ctrl+D / 喇叭按钮开关；「小易」口令直接发送。
 //
 // 链路：getUserMedia 采集 → 重采样 16k PCM16 → 静音自动停 → WAV → base64
-// → Rust `voice_transcribe` → 本机 stt_service.py（faster-whisper，loopback）→ 文本。
+// → Rust `voice_transcribe` → 本机 stt_service.py（SenseVoice int8，loopback，自带标点/ITN/中英混说）→ 文本。
 // 音频不出机器。
 
 import { invoke } from '@tauri-apps/api/core';
@@ -12,10 +12,14 @@ const SAMPLE_RATE = 16000;
 const MAX_MS = 15000; // 最长录 15s，防忘关
 const MIN_MS = 400; // 短于 0.4s 当误触，不送识别
 const SILENCE_MS = 700; // 连续静音 0.7s 自动停（原本 1.5s：说完白等一秒多才送识别）
+const PARTIAL_MIN_MS = 520; // 攒够半秒且有声音才开始请求实时预览
+const PARTIAL_EVERY_MS = 650; // 实时预览节流：上一段识别回来后隔这么久再发下一段
 const SILENCE_RMS = 350; // 16-bit PCM 的静音门限（够宽，不咬人声尾巴）
 
 export interface VoiceHandlers {
   onState: (s: VoiceState) => void;
+  /** 说话过程中的实时转写（整段前缀的当前识别结果），用于输入框边听边显示。 */
+  onPartial?: (text: string) => void;
   onTranscript: (text: string) => void;
   onError: (message: string) => void;
 }
@@ -90,6 +94,11 @@ class VoiceEngine {
   private handlers: VoiceHandlers | null = null;
   private keyHandler: ((e: KeyboardEvent) => void) | null = null;
   private toggling = false;
+  // 边听边显示（整段前缀重转写，串行一次一个请求）
+  private recordingId = 0;
+  private partialBusy = false;
+  private lastPartialAt = 0;
+  private hasSpeech = false;
 
   bind(handlers: VoiceHandlers | null) {
     this.handlers = handlers;
@@ -120,7 +129,7 @@ class VoiceEngine {
   }
 
   async toggle() {
-    if (this.toggling) return;
+    if (this.toggling || this.state === 'processing') return;
     this.toggling = true;
     try {
       if (this.state === 'off') await this.start();
@@ -128,6 +137,47 @@ class VoiceEngine {
     } finally {
       this.toggling = false;
     }
+  }
+
+  private async transcribe(wav: Uint8Array): Promise<string> {
+    // 语言提示：中文系统直接给 zh —— 省掉 whisper 语种检测那一段（实测 3s 音频 3.8s → 2.0s）
+    const uiLang = (typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase();
+    const language = uiLang.startsWith('zh') ? 'zh' : undefined;
+    return (await invoke<string>('voice_transcribe', {
+      audioB64: bytesToB64(wav),
+      language,
+    })).trim();
+  }
+
+  /** 录音中每 ~0.65s（且上一段识别已回来）用整段音频重转写一次 → 输入框实时更新。 */
+  private maybePartial() {
+    if (this.state !== 'listening' || this.partialBusy || !this.hasSpeech) return;
+    const ms = (this.totalFrames / SAMPLE_RATE) * 1000;
+    if (ms < PARTIAL_MIN_MS) return;
+    if (this.silenceMs > 260) return; // 已经收声、马上自动停：交给最终转写
+    const now = performance.now();
+    if (now - this.lastPartialAt < PARTIAL_EVERY_MS) return;
+    this.lastPartialAt = now;
+    this.partialBusy = true;
+    const rid = this.recordingId;
+    let wav: Uint8Array;
+    try {
+      wav = encodeWav(this.chunks.slice(), this.totalFrames);
+    } catch {
+      this.partialBusy = false;
+      return;
+    }
+    void this.transcribe(wav)
+      .then((text) => {
+        if (rid !== this.recordingId || this.state !== 'listening') return;
+        if (text) this.handlers?.onPartial?.(text);
+      })
+      .catch(() => {
+        /* 中途预览失败不打断录音；最终转写会再报错 */
+      })
+      .finally(() => {
+        if (rid === this.recordingId) this.partialBusy = false;
+      });
   }
 
   private async start() {
@@ -147,6 +197,10 @@ class VoiceEngine {
     this.chunks = [];
     this.totalFrames = 0;
     this.silenceMs = 0;
+    this.recordingId += 1;
+    this.partialBusy = false;
+    this.lastPartialAt = 0;
+    this.hasSpeech = false;
     proc.onaudioprocess = (ev) => {
       if (this.state !== 'listening') return;
       const input = ev.inputBuffer.getChannelData(0);
@@ -154,10 +208,14 @@ class VoiceEngine {
       let peak = 0;
       for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
       if (peak * 32767 < SILENCE_RMS) this.silenceMs += (out.length / SAMPLE_RATE) * 1000;
-      else this.silenceMs = 0;
+      else {
+        this.silenceMs = 0;
+        this.hasSpeech = true;
+      }
       this.chunks.push(out);
       this.totalFrames += out.length;
       const ms = (this.totalFrames / SAMPLE_RATE) * 1000;
+      this.maybePartial();
       if ((this.silenceMs >= SILENCE_MS && ms >= MIN_MS) || ms >= MAX_MS) void this.stop(true);
     };
     src.connect(proc);
@@ -169,6 +227,8 @@ class VoiceEngine {
   async stop(recognize: boolean) {
     if (this.state === 'off') return;
     const wasListening = this.state === 'listening';
+    this.recordingId += 1; // 让在途的实时预览结果作废
+    this.partialBusy = false;
     this.setState('processing');
     if (this.processor) {
       this.processor.onaudioprocess = null;
@@ -191,14 +251,7 @@ class VoiceEngine {
     }
     try {
       const wav = encodeWav(chunks, frames);
-      // 语言提示：中文系统直接给 zh —— 省掉 whisper 语种检测那一段（实测 3s 音频 3.8s → 2.0s）；
-      // 非中文系统不给，走自动检测。
-      const uiLang = (typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase();
-      const language = uiLang.startsWith('zh') ? 'zh' : undefined;
-      const text = (await invoke<string>('voice_transcribe', {
-        audioB64: bytesToB64(wav),
-        language,
-      })).trim();
+      const text = await this.transcribe(wav);
       if (text) this.handlers?.onTranscript(text);
       else this.handlers?.onError('没听清，再试一次');
     } catch (e) {

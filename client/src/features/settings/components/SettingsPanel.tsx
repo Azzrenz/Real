@@ -8,6 +8,8 @@ import { TuningSection } from './TuningSection';
 import { useSessionStore } from '../../sessions/store/sessionStore';
 import { LANGS, t, useLang, useT } from '../../../shared/i18n';
 import { settingsApi } from '../../../services/domains/settings';
+import { http } from '../../../services/http';
+import { useToastStore } from '../../../shared/store/toastStore';
 import {
   actionLabel,
   listTrustRules,
@@ -62,8 +64,25 @@ export function SettingsPanel({ onClose }: Props) {
     setTheme, patch, saveToBackend, clearApiKey, testConnection,
     autoApproveDanger, toggleAutoApproveDanger,
     computerUse, setComputerUse, computerUseMode, setComputerUseMode,
+    agentMode, setAgentMode, realGuardInterval, setRealGuardInterval,
   } = useSettings();
   const t = useT();
+  const [guardSnapshots, setGuardSnapshots] = useState<string[]>([]);
+  useEffect(() => {
+    void http.get<{ ids: string[] }>('/api/real-guard/snapshots')
+      .then((r) => setGuardSnapshots(r.ids ?? []))
+      .catch(() => setGuardSnapshots([]));
+  }, []);
+  const rollbackGuard = async () => {
+    const id = guardSnapshots[0];
+    if (!id || !window.confirm(t('把 Real 源码回滚到快照 {id}？当前未提交改动会被覆盖。', { id }))) return;
+    try {
+      await http.post('/api/real-guard/rollback', { id });
+      useToastStore.getState().show(t('已回滚到 realGuard 快照 {id}，请重启 Real', { id }), 'ok');
+    } catch (e) {
+      useToastStore.getState().show(t('回滚失败：{err}', { err: (e as Error).message }), 'error');
+    }
+  };
   // 设置面板改的是**默认值**：新任务从这里起步，不覆盖已有任务自己的选择。
   // 聊天框左下角那个芯片才是"只改当前任务"，两者各管一段（C 方案）。
   const lang = useLang((s) => s.lang);
@@ -392,6 +411,60 @@ export function SettingsPanel({ onClose }: Props) {
                     <p className="field-note">
                       {t('总开关，与输入框底部那个小按钮是同一个状态。开启后删除 / 敏感写入不再弹窗，直接批准；单类规则里设成「自动拒绝」的优先级更高，仍会拦住。')}
                     </p>
+                  </div>
+
+                  <div className="field">
+                    <span className="field-label">{t('Agent 自主档')}</span>
+                    <div className="seg">
+                      {([
+                        ['strict', t('稳妥')],
+                        ['tools', t('工具全开')],
+                        ['freehand', t('全自主')],
+                      ] as const).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={`seg-btn${agentMode === mode ? ' active' : ''}`}
+                          onClick={() => { if (agentMode !== mode) void setAgentMode(mode); }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="field-note">
+                      {t('与输入框底部的一键开关同步。全自主档只暴露 run 命令，让模型像 FreeHand 那样自己拆步骤；改 Real 自身时仍会触发 realGuard。')}
+                    </p>
+                  </div>
+
+                  <div className="field">
+                    <span className="field-label">{t('realGuard 提醒间隔')}</span>
+                    <div className="seg">
+                      {([
+                        ['off', t('关闭')],
+                        ['6h', t('6 小时')],
+                        ['12h', t('12 小时')],
+                        ['24h', t('一天')],
+                        ['10rounds', t('约 10 轮')],
+                        ['stage', t('每阶段')],
+                      ] as const).map(([v, label]) => (
+                        <button
+                          key={v}
+                          type="button"
+                          className={`seg-btn${realGuardInterval === v ? ' active' : ''}`}
+                          onClick={() => { if (realGuardInterval !== v) void setRealGuardInterval(v); }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="field-note">
+                      {t('Agent 要改 Real 自己的源码/配置时，隔这么久在输入框上方提醒一次；轮次/阶段档目前按 12 小时保守冷却。放行前会先快照源码并跑编译预检，预检不过就不放行。')}
+                    </p>
+                    <button type="button" className="btn sm" disabled={!guardSnapshots.length} onClick={() => void rollbackGuard()}>
+                      {guardSnapshots.length
+                        ? t('回滚到最近的可用快照（{id}）', { id: guardSnapshots[0] })
+                        : t('还没有可用的回滚快照')}
+                    </button>
                   </div>
 
                   <div className="trust-rows">

@@ -4,6 +4,7 @@ import { http } from '../../services/http';
 import { useSessionStore } from '../../features/sessions/store/sessionStore';
 import { useChatStore } from '../../features/chat/store/chatStore';
 import { Icon } from '../../shared/ui/icons';
+import { useTextMenu } from '../../shared/ui/TextContextMenu';
 
 interface Item {
   text: string;
@@ -17,6 +18,7 @@ export function TodoPanel() {
   const seq = useChatStore((s) => (sid ? s.terminalSeq[sid] : undefined));
   const [items, setItems] = useState<Item[]>([]);
   const [summary, setSummary] = useState('');
+  const { textMenu, openTextMenu } = useTextMenu();
 
   const load = useCallback(async () => {
     if (!sid) return;
@@ -67,7 +69,17 @@ export function TodoPanel() {
           <p className="todo-summary">{summary}</p>
           <ul className="todo-list">
             {items.map((it, i) => (
-              <li key={`${i}-${it.text}`} className={`todo-item ${it.status}`}>
+              <li
+                key={`${i}-${it.text}`}
+                className={`todo-item ${it.status}`}
+                onContextMenu={(e) => openTextMenu(e, [
+                  { label: '复制待办', icon: 'copy', run: () => void navigator.clipboard.writeText(it.text) },
+                  {
+                    label: it.status === 'done' ? '标记为未完成' : '标记为完成', icon: 'check',
+                    run: () => void toggle(i),
+                  },
+                ])}
+              >
                 <button type="button" className="todo-check" onClick={() => void toggle(i)} aria-label={it.text}>
                   {it.status === 'done' ? <Icon name="check" size={12} /> : it.status === 'doing' ? <span className="todo-dot" /> : null}
                 </button>
@@ -78,6 +90,7 @@ export function TodoPanel() {
           </ul>
         </>
       )}
+      {textMenu}
     </div>
   );
 }

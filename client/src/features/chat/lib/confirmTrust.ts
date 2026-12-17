@@ -8,6 +8,7 @@ export const ACTION_LABEL: Record<string, string> = {
   registry_write: '注册表写入',
   select_workspace: '选择工作区',
   ask: '需要你定一下',
+  real_guard: 'realGuard 自检',
 };
 export const ACTION_DESC: Record<string, string> = {
   system_command: 'Agent 想执行一条可能产生破坏的命令',

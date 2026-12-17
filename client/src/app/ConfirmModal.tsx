@@ -5,6 +5,8 @@ import { useChatStore } from '../features/chat/store/chatStore';
 import { useSettings } from '../features/settings/store/settingsStore';
 import { Icon } from '../shared/ui/icons';
 import { useT } from '../shared/i18n';
+import { http } from '../services/http';
+import { useToastStore } from '../shared/store/toastStore';
 import {
   getTrustRule,
   setTrustRule,
@@ -12,6 +14,22 @@ import {
   actionLabel,
   type TrustScope,
 } from '../features/chat/lib/confirmTrust';
+
+/** realGuard 的冷却时间放在本地：只在间隔到了的时候打扰一次，不是每轮都弹。 */
+const GUARD_KEY = 'real.guard.next-at';
+
+function guardCooldownMs(interval: string): number {
+  switch (interval) {
+    case 'off': return Number.MAX_SAFE_INTEGER;
+    case '6h': return 6 * 3600_000;
+    case '24h': return 24 * 3600_000;
+    // 轮次/阶段提醒目前按 12 小时做保守冷却，避免连续任务被反复打断。
+    case '10rounds':
+    case 'stage':
+    case '12h':
+    default: return 12 * 3600_000;
+  }
+}
 
 export function ConfirmModal() {
   const t = useT();
@@ -21,6 +39,7 @@ export function ConfirmModal() {
   const [wsPath, setWsPath] = useState('');
   const [choice, setChoice] = useState('');
   const [note, setNote] = useState('');
+  const [guardBusy, setGuardBusy] = useState(false);
   const [rememberSession, setRememberSession] = useState(false);
   const [rememberGlobal, setRememberGlobal] = useState(false);
   const answeredRef = useRef<string | null>(null);
@@ -44,7 +63,17 @@ export function ConfirmModal() {
   useEffect(() => {
     if (!confirm || isWorkspacePick || isAsk) return;
     if (answeredRef.current === confirm.requestId) return;
-    const autoApprove = useSettings.getState().autoApproveDanger;
+    const settings = useSettings.getState();
+    if (confirm.action === 'real_guard') {
+      // 冷却窗口内自动放行；间隔到了才把提醒落在输入框附近。
+      const next = Number(localStorage.getItem(GUARD_KEY) || 0);
+      if (Date.now() < next) {
+        answeredRef.current = confirm.requestId;
+        useChatStore.getState().respondConfirm(true, false);
+      }
+      return;
+    }
+    const autoApprove = settings.autoApproveDanger || settings.agentMode !== 'strict';
     const rule = getTrustRule(confirm.sessionId, confirm.action);
     if (!autoApprove && !rule) return;
     answeredRef.current = confirm.requestId;
@@ -110,6 +139,57 @@ export function ConfirmModal() {
   }, [confirm, rememberSession, rememberGlobal, isWorkspacePick, isAsk, choice, note]);
 
   if (!confirm) return null;
+
+  // realGuard 不打断视线：贴在输入框上方，说清楚它要动谁、为什么提醒、现在能做什么。
+  if (confirm.action === 'real_guard') {
+    const allow = async () => {
+      if (guardBusy) return;
+      setGuardBusy(true);
+      try {
+        const r = await http.post<{ ok: boolean; id: string; check: string; error?: string }>(
+          '/api/real-guard/preflight', {},
+        );
+        if (!r.ok) {
+          useToastStore.getState().show(
+            t('realGuard 预检没过，这次先不放行：{err}', { err: r.error || r.check }), 'error',
+          );
+          void respondConfirm(false, false);
+          return;
+        }
+        localStorage.setItem(GUARD_KEY, String(Date.now() + guardCooldownMs(useSettings.getState().realGuardInterval)));
+        useToastStore.getState().show(t('realGuard 已快照并通过编译预检：{id}', { id: r.id }), 'ok');
+        void respondConfirm(true, false);
+      } catch (e) {
+        useToastStore.getState().show(t('realGuard 预检失败：{err}', { err: (e as Error).message }), 'error');
+        void respondConfirm(false, false);
+      } finally {
+        setGuardBusy(false);
+      }
+    };
+    const pause = () => {
+      localStorage.setItem(GUARD_KEY, String(Date.now() + 30 * 60_000));
+      void respondConfirm(false, false);
+    };
+    return (
+      <div className="guard-inline" role="alertdialog" aria-label={t('realGuard 自检')}>
+        <div className="guard-inline-icon"><Icon name="target" size={16} /></div>
+        <div className="guard-inline-body">
+          <div className="guard-inline-title">{t('Real 准备改自己，先确认一下')}</div>
+          <p className="guard-inline-text">
+            {t('它接下来要动 Real 自己的源码或配置。这一步确认后，realGuard 会按你设的间隔再提醒；期间它会继续干活，但改坏了也会更容易看出来。')}
+          </p>
+          <div className="guard-inline-target" title={confirm.target}>{confirm.target}</div>
+          {confirm.impact && <p className="guard-inline-impact">{confirm.impact}</p>}
+        </div>
+        <div className="guard-inline-actions">
+          <button type="button" className="guard-btn primary" disabled={guardBusy} onClick={() => void allow()}>
+            {guardBusy ? t('正在快照并编译检查…') : t('检查并继续')}
+          </button>
+          <button type="button" className="guard-btn" onClick={pause}>{t('这次先别改')}</button>
+        </div>
+      </div>
+    );
+  }
 
   const risk = confirm.riskLabel === 'warn' ? 'warn' : confirm.riskLabel === 'info' ? 'info' : 'danger';
   const actionText = t(actionLabel(confirm.action));

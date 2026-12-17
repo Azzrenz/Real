@@ -6,7 +6,7 @@ use crate::mcp::envelope::{ContentPart, ToolEnvelope};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{atomic::{AtomicU8, Ordering}, Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const REASON_INSTRUCTION: &str = include_str!("../../prompts/tools/reason_instruction.md");
@@ -379,6 +379,8 @@ pub struct Registry {
     /// 连接失败记录（name → 原因；重连成功后清除）——状态接口的数据源
     mcp_failures: std::sync::Mutex<HashMap<String, String>>,
     result_truncate_chars: usize,
+    /// 自主档：0=strict（全工具），1=tools（全工具+放行），2=freehand（只暴露 run）。
+    agent_mode: AtomicU8,
 }
 
 /// 一台绑定了具体工程根的 MCP 进程
@@ -486,6 +488,7 @@ impl Registry {
             ),
             mcp_failures: std::sync::Mutex::new(HashMap::new()),
             result_truncate_chars,
+            agent_mode: AtomicU8::new(0),
         })
     }
 
@@ -716,12 +719,18 @@ impl Registry {
             .ok_or_else(|| format!("MCP server [{server}] 已断开"))
     }
 
+    pub fn set_agent_mode(&self, mode: &str) {
+        let v = match mode { "tools" => 1, "freehand" => 2, _ => 0 };
+        self.agent_mode.store(v, Ordering::SeqCst);
+    }
+
     /// （原子工具直暴露·砍 submit 计划板）：导出全部注册工具定义（内建 + MCP）
     pub fn tools(&self) -> Vec<crate::model::types::ToolDef> {
         self.tools
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|t| self.agent_mode.load(Ordering::SeqCst) != 2 || t.name == "run")
             .map(|t| {
                 let mut schema = t.input_schema.clone();
                 // 给每个原子工具注入可选 reason 字段——让模型输出
@@ -1022,6 +1031,7 @@ impl Registry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|t| self.agent_mode.load(Ordering::SeqCst) != 2 || t.name == "run")
             .map(|t| t.name.clone())
             .collect()
     }

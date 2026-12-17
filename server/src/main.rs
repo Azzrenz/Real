@@ -230,7 +230,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let registry =
         Arc::new(mcp::registry::Registry::new(&mcp_configs, cfg.result_truncate_chars).await?);
-    tracing::info!(tools = ?registry.tool_names(), "工具注册表就绪");
+    let initial_mode = settings.read().await.agent_mode.clone();
+    registry.set_agent_mode(&initial_mode);
+    config::settings::set_agent_mode(&initial_mode);
+    tracing::info!(tools = ?registry.tool_names(), mode = %initial_mode, "工具注册表就绪");
 
     // ---- 状态 ----
     let state = AppState {

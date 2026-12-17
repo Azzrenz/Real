@@ -389,3 +389,18 @@
 @media (prefers-reduced-motion: reduce) {
   .voice-orb, .voice-orb i { animation: none; }
 }
+
+/* Agent 自主档一键开关：与危险放行按钮同排，但语义不同——前者定"给多少自由"，
+   后者只是危险命令的确认策略。三者互斥，一眼能看出当前处在第几档。 */
+.mode-switch {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border: 1px solid var(--border-soft); border-radius: 999px;
+  background: transparent;
+}
+.mode-switch button {
+  border: none; border-radius: 999px; background: transparent;
+  color: var(--muted); font-family: var(--font-sans); font-size: var(--fs-micro);
+  padding: 3px 8px; cursor: pointer; white-space: nowrap;
+}
+.mode-switch button:hover { color: var(--text); background: var(--hover-soft); }
+.mode-switch button.on { color: var(--text); background: var(--real-soft); font-weight: var(--fw-semibold); }

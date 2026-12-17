@@ -6,6 +6,7 @@ import { useLightbox, type LightboxItem } from '../store/lightboxStore';
 import { openInResults } from '../lib/openResults';
 import { systemApi } from '../../services/domains/system';
 import { useToastStore } from '../store/toastStore';
+import { useTextMenu } from './TextContextMenu';
 import './image-viewer.css';
 
 function fail(err: unknown) {
@@ -27,6 +28,7 @@ export function ImageLightbox() {
   const close = useLightbox((s) => s.close);
   const step = useLightbox((s) => s.step);
   const select = useLightbox((s) => s.select);
+  const { textMenu, openTextMenu } = useTextMenu();
 
   const open = items.length > 0;
 
@@ -113,7 +115,19 @@ export function ImageLightbox() {
               </button>
             </span>
           </div>
-          <img className="img-lb-img" src={cur.url} alt={cur.name} />
+          <img
+            className="img-lb-img"
+            src={cur.url}
+            alt={cur.name}
+            onContextMenu={(e) => openTextMenu(e, [
+              { label: '复制文件名', icon: 'copy', run: () => void navigator.clipboard.writeText(cur.name) },
+              ...(cur.path ? [
+                { label: '复制路径', icon: 'doc', run: copyPath },
+                { label: '打开所在文件夹', icon: 'folder', run: () => void systemApi.reveal(cur.path!).catch(fail) },
+              ] : []),
+              { label: '关闭大图', icon: 'x', separatorBefore: true, run: close },
+            ])}
+          />
         </div>
         {items.length > 1 && (
           <button
@@ -145,6 +159,7 @@ export function ImageLightbox() {
           ))}
         </div>
       )}
+      {textMenu}
     </div>,
     document.body,
   );
