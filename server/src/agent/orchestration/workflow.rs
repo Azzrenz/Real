@@ -200,15 +200,35 @@ pub async fn run_agent(
             }
         };
         if let Some(off) = off {
-            let mut idx = String::from("【可用技能】（输入 /技能名 参数 调用）：");
+            let skills_root = crate::routes::skills::skills_root();
+            let mut idx = format!(
+                "【可用技能】根目录：{}\n任务与某条描述相符时，先 {} 读取对应 SKILL.md 正文再动手；用户输入 /技能名 会全文挂载。\n可用条目（输入 /技能名 参数 调用）：",
+                skills_root.display(),
+                "read（或 cat）",
+            );
             let mut n = 0;
             for e in rd.flatten() {
                 if let Ok(raw) = std::fs::read_to_string(e.path().join("SKILL.md")) {
-                    // 技能索引只取 name+description（分类是给人看列表用的，不占 prompt 预算）
-                    let (name, description, _category, _) =
+                    // 索引只取 name + description + 正文里的二级标题（不铺全文）：
+                    // 采纳候选常把新做法追加进已有 SKILL.md 的新小节；只给 description 会让新能力隐形。
+                    let (name, description, _category, body) =
                         crate::routes::skills::parse_skill_md(&raw);
                     if !name.is_empty() && !off.contains(&name) {
-                        idx.push_str(&format!("\n- /{name}：{description}"));
+                        let mut heads: Vec<String> = Vec::new();
+                        for line in body.lines() {
+                            if let Some(h) = line.trim().strip_prefix("## ") {
+                                let h = h.trim();
+                                if !h.is_empty() && !heads.iter().any(|x| x == h) {
+                                    heads.push(h.chars().take(32).collect());
+                                }
+                            }
+                        }
+                        let has = if heads.is_empty() {
+                            String::new()
+                        } else {
+                            format!("（含：{}）", heads.into_iter().take(4).collect::<Vec<_>>().join(" / "))
+                        };
+                        idx.push_str(&format!("\n- /{name}：{description}{has}"));
                         n += 1;
                     }
                 }
