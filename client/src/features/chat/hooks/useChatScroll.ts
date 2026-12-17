@@ -70,6 +70,9 @@ export function useChatScroll<TItem>({
   const snapRef = useRef(true);
   /** 载入期贴底的截止时间：历史回放结束后自动回到「固定阅读位 + 翻页」规则，避免看老会话时永远贴底。 */
   const snapUntilRef = useRef(0);
+  /** 切换会话后的硬贴底：内容可能晚几百毫秒才重放完，期间任何 settle 都直接贴到最底，
+   *  直到当前会话真的渲染出条目；避免停留在旧会话底部的空白 padding 或新会话顶部。 */
+  const hardSnapRef = useRef(false);
   /** 发送锚点：新提问停在的 scrollTop（文档坐标）。null = 无留白。 */
   const anchorRef = useRef<number | null>(null);
   /** 当前加在 .chat-flow 上的尾部留白（唯一改 padding 的地方）。 */
@@ -256,7 +259,7 @@ export function useChatScroll<TItem>({
     lastNaturalRef.current = natural;
     // ── 2) 折叠：把总高度地板抬到折叠前，靠底部留白顶住 scrollHeight（scrollTop 不被夹紧）──
     // 仅运行中/收尾折叠动画期间保留；收尾归位后用户手动收起过程不再撑空白。
-    if (shrank && prev >= 0 && !roundEndedRef.current) {
+    if (shrank && prev >= 0 && !roundEndedRef.current && !hardSnapRef.current) {
       heightFloorRef.current = Math.max(heightFloorRef.current, prev + padOld);
     }
     // ── 3) 尾部留白 = max(发送锚点需要, 折叠预留地板) − 自然高度 ──
@@ -269,6 +272,20 @@ export function useChatScroll<TItem>({
     if (Math.abs(needPad - padOld) > 0.5) applyPad(needPad);
 
     if (snapRef.current) {
+      if (hardSnapRef.current) {
+        // 切会话后的硬贴底不按时间过期：异步重放多久就等多久，内容一到立刻贴到真实底部。
+        if (stickRef.current) {
+          const max = Math.max(0, el.scrollHeight - H);
+          if (Math.abs(el.scrollTop - max) > 0.5) el.scrollTop = max;
+          lastSetRef.current = el.scrollTop;
+          lastTopRef.current = el.scrollTop;
+          if (itemsLenRef.current > 0) {
+            hardSnapRef.current = false;
+            snapUntilRef.current = performance.now() + 1200;
+          }
+        }
+        return;
+      }
       if (performance.now() >= snapUntilRef.current) {
         snapRef.current = false; // 载入期结束：后续增长走下面的翻页规则
       } else {
@@ -448,6 +465,7 @@ export function useChatScroll<TItem>({
       // 比我们写入的位置更靠上 ⇒ 用户主动上滚回看：暂停自动翻页
       stickRef.current = false;
       snapRef.current = false;
+      hardSnapRef.current = false;
       cancelGlide();
     }
     // 稳定位置只在「前进/程序滚动/用户上滚」时记录；折叠被浏览器临时夹紧（dist=0 但比上次写入小）
@@ -473,6 +491,7 @@ export function useChatScroll<TItem>({
       if (body && insideInnerScroller(e.target, body)) return; // 内部小窗自己滚，不算主容器
       stickRef.current = false;
       snapRef.current = false;
+      hardSnapRef.current = false;
       cancelGlide();
     };
     let touchY = 0;
@@ -485,6 +504,7 @@ export function useChatScroll<TItem>({
       if (y > touchY + 2) {
         stickRef.current = false; // 手指下移 ⇒ 内容上滚（回看历史）
         snapRef.current = false;
+        hardSnapRef.current = false;
         cancelGlide();
       }
       touchY = y;
@@ -507,6 +527,7 @@ export function useChatScroll<TItem>({
       if (up) {
         stickRef.current = false;
         snapRef.current = false;
+        hardSnapRef.current = false;
         cancelGlide();
       }
     };
@@ -535,7 +556,8 @@ export function useChatScroll<TItem>({
   useEffect(() => {
     const now = !!live;
     if (now && !prevLiveRef.current) {
-      snapRef.current = false;
+      // 切到一个本来就在跑的会话：live 会在详情重放后出现，此时不能把硬贴底关掉。
+      if (!hardSnapRef.current) snapRef.current = false;
       roundEndedRef.current = false;
       clearTimeout(revealTimerRef.current);
       revealTimerRef.current = 0;
@@ -564,7 +586,8 @@ export function useChatScroll<TItem>({
     anchorRef.current = null;
     stickRef.current = true;
     snapRef.current = true;
-    snapUntilRef.current = performance.now() + 2600;
+    hardSnapRef.current = true;
+    snapUntilRef.current = performance.now() + 15000;
     cancelGlide();
     clearTimeout(revealTimerRef.current);
     revealTimerRef.current = 0;
@@ -584,6 +607,7 @@ export function useChatScroll<TItem>({
     pendingAnchorRef.current = false;
     stickRef.current = true;
     snapRef.current = false;
+    hardSnapRef.current = false;
     heightFloorRef.current = 0;
     if (!live) roundEndedRef.current = true;
     applyPad(0);

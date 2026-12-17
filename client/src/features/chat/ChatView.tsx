@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { chatApi } from '../../services/domains/chat';
 import { eventsApi, SSE_BASE_URL } from '../../services/domains/events';
 import { needsSseTicket, sseTicketQuery } from './lib/sseTicket';
@@ -257,7 +257,6 @@ export function ChatView({ sessionId }: Props) {
   const autoSendRef = useRef(false);
 
   useEffect(() => {
-    resetScrollState();
     const hasRounds = (useChatStore.getState().sessions[sessionId]?.rounds?.length ?? 0) > 0;
     // 缓存命中但没有可信续点（lastSeq=0）时也必须走 replay 重建：否则 SSE 会从 0 全量
     // 重放，replaying=false，历史里第一条 error 就把 archived 置真、吞掉其后全部正文
@@ -650,6 +649,12 @@ export function ChatView({ sessionId }: Props) {
     resetScrollState,
     jumpToBottom,
   } = useChatScroll({ bodyRef, flowRef, items, live, lastUserMsgId });
+
+  // 会话切换必须在绘制前把旧会话的锚点/底部留白/滑行全部清掉；放到 layout effect 里，
+  // 避免一帧旧 padding 把浏览器留在空白底，也避免切到运行中会话时 live 迟到把贴底关掉。
+  useLayoutEffect(() => {
+    resetScrollState();
+  }, [sessionId]);
 
   // Start-page hand-off: the session already exists by the time this mounts, so the
   // first line travels the ordinary send path. Pinned to this session id — a value left
