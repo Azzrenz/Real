@@ -395,6 +395,27 @@ export interface TuningSnapshot {
   spill_max_file_bytes: number;
 }
 
+export interface EngramStatus {
+  enabled: boolean;
+  cards: number;
+  rules: number;
+  checklists: number;
+  code_rows: number;
+  semantic_loaded: boolean;
+  semantic_cards: number;
+  semantic_dim: number;
+  embed_online: boolean;
+  embed_url: string;
+  semantic_enabled: boolean;
+  per_turn_semantic: boolean;
+  /** 经验卡类别数（多类别标签） */
+  categories?: number;
+  /** 卡片数最多的类别（top 16） */
+  top_categories?: { name: string; cards: number }[];
+  /** 经验卡结果归因：成功/失败/隔离数 */
+  feedback?: { ok: number; fail: number; quarantined: number };
+}
+
 export interface Settings {
   llm_mode: 'mock' | 'real';
   model: string;
@@ -413,6 +434,12 @@ export interface Settings {
   agent_mode?: string;
   /** realGuard reminder interval. */
   real_guard_interval?: string;
+  /** 本地辅助·检索（Engram 静态知识表 / n-gram 查表）总开关 */
+  aux_local?: boolean;
+  /** 本地辅助·语义命中（bge-m3 语义向量）总开关 */
+  aux_semantic?: boolean;
+  /** 本地辅助状态快照（表规模 / 语义向量 / bge-m3 在线） */
+  aux_status?: EngramStatus;
   /** Memory scope: shared = across sessions in one workspace; session = this task only. */
   memory_scope?: string;
   models: string[];
@@ -466,6 +493,10 @@ export interface SettingsUpdate {
   computer_use_mode?: 'background' | 'drive';
   agent_mode?: string;
   real_guard_interval?: string;
+  /** 本地辅助·检索（Engram 静态知识表）总开关 */
+  aux_local?: boolean;
+  /** 本地辅助·语义命中（bge-m3）开关 */
+  aux_semantic?: boolean;
   /** Memory scope: shared (per workspace) or session (this task only). */
   memory_scope?: string;
   /**
@@ -526,12 +557,102 @@ export interface PreferenceRow {
   priority: number;
 }
 
+export interface MemoryCockpit {
+  digests: { cards: number; sessions: number; chapters: number };
+  workflows: {
+    qualified: number;
+    quarantined: number;
+    retired: number;
+    promoted: number;
+    hits: number;
+    used_ok: number;
+    used_fail: number;
+  };
+  tools: { rows: number; promoted: number; uses: number; used_ok: number; used_fail: number };
+  consolidations: { runs: number; last_at: string | null };
+  usage: { avg_input: number; avg_cached: number; cache_hit_pct: number };
+  rewrites_24h: Array<{ source: string; count: number; saved_bytes: number }>;
+  engram: {
+    enabled: boolean;
+    cards: number;
+    rules: number;
+    checklists: number;
+    code_rows: number;
+    semantic_loaded: boolean;
+    semantic_cards: number;
+    embed_online: boolean;
+    stats?: { lookups: number; hits: number; hit_rate: number; semantic_hits: number };
+    categories?: number;
+    top_categories?: { name: string; cards: number }[];
+    feedback?: { ok: number; fail: number; quarantined: number };
+  };
+  warmup?: {
+    enabled: boolean;
+    entries: number;
+    cap: number;
+    top_n: number;
+    warm_hits: number;
+    disk_reads: number;
+    hit_rate: number;
+    prefetches: number;
+    prefetch_ms: number;
+    read_ms: number;
+  };
+  adaptive?: {
+    enabled: boolean;
+    tiers: Record<string, { scenario: string; router_budget: number; prefetch_n: number; eval_k: number; verifier: boolean }>;
+  };
+  compiler?: {
+    records: number;
+    avg_stable_chars: number;
+    avg_dynamic_chars: number;
+    avg_stable_ratio: number;
+    avg_local_hits: number;
+    avg_replaced_bytes: number;
+    avg_local_verified: number;
+  };
+}
+
+export interface LongtermFact {
+  id: string;
+  kind: string;
+  summary: string;
+  file: string;
+}
+
+export interface MemoryProposal {
+  id: string;
+  op: string;
+  kind: string;
+  text: string;
+  target: string;
+  reason: string;
+  source: string;
+  created_at: string;
+}
+
+export interface FactsView {
+  workspace: string;
+  index_path: string;
+  facts: LongtermFact[];
+  proposals: MemoryProposal[];
+}
+
+export interface RalphResetResult {
+  ok: boolean;
+  session_id: string;
+  run_id: string;
+  seed: string;
+  note?: string;
+}
+
 export interface MemoryStats {
   themes_total: number;
   themes_permanent: number;
   themes_regular: number;
   prefs_count: number;
   freshness: { today: number; week: number; old: number };
+  cockpit?: MemoryCockpit;
 }
 
 export interface ScheduledJob {

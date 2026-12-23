@@ -287,8 +287,8 @@
     var(--bg);
 }
 .boot .boot-flame {
-  color: var(--real-bright);
-  filter: drop-shadow(0 0 10px var(--real)) drop-shadow(0 0 22px var(--real-soft));
+  color: var(--water-bright);
+  filter: drop-shadow(0 0 10px var(--water)) drop-shadow(0 0 22px var(--water-soft));
   animation: pulse 1.6s ease-in-out infinite;
 }
 .boot .boot-name {
@@ -494,8 +494,8 @@
   max-width: calc(100% - 2 * var(--chat-gutter));
 }
 .empty-state .mark {
-  color: var(--real);
-  filter: drop-shadow(0 0 14px var(--real-soft));
+  color: var(--water);
+  filter: drop-shadow(0 0 14px var(--water-soft));
   animation: pulse 3s ease-in-out infinite;
 }
 .empty-state h2 {

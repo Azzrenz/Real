@@ -17,6 +17,7 @@ impl BuiltinTool for ExperienceTool {
          操作：`list` 列出全部；`add` 传 `{text, triggers:[关键词或路径前缀], source}` 加一条；`remove` 传 `id`。\
          什么时候 add：用户说了一次「以后都/下次用…」的做法，或踩坑得出了下次要避开的规则——一条一句话，\
          triggers 写会出现在请求里的词（别写太泛，免得误命中）。\
+         查外部大经验库请用 `recall_experience` 工具（本工具只管本地经验树）。\
          返回：JSON `{ok:true, items:[…]}` / `{ok:true, added:{…}}` / `{ok:true, removed:bool}` 或 [EXPERIENCE_*] 错误码。"
     }
 

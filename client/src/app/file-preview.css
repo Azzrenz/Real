@@ -90,3 +90,61 @@
   padding: var(--sp-4);
   text-align: center;
 }
+
+/* ---------- 独立预览窗口（「⋯」→「在独立窗口打开」）：满窗一个预览 ---------- */
+.fp-window {
+  position: fixed;
+  inset: 0;
+  display: flex;
+}
+.fp-window .fp-root { flex: 1; min-height: 0; }
+
+/* ---------- 查找页面内容（仅 Markdown 预览）：吸顶一条，不打断正文流 ---------- */
+.fp-find {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 6px 10px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border-soft);
+}
+.fp-find input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  outline: none;
+}
+.fp-find input:focus { box-shadow: var(--real-ring); }
+.fp-find-count {
+  flex: none;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.fp-find-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  color: var(--muted);
+  border-radius: 6px;
+  transition: color var(--t-fast);
+}
+.fp-find-btn:hover { color: var(--text); }
+.fp-find-up { transform: rotate(90deg); }
+.fp-find-down { transform: rotate(-90deg); }
+
+/* 查找命中：CSS Custom Highlight API，无侵入高亮（不改 DOM 结构）。 */
+::highlight(fp-find-hit) { background-color: var(--hover); }
+::highlight(fp-find-cur) { background-color: var(--real-soft); }

@@ -1,6 +1,6 @@
 [package]
 name = "real-client"
-version = "0.1.2"
+version = "0.1.3"
 description = "Real Agent 工作台（Tauri 壳）"
 edition = "2021"
 
@@ -11,6 +11,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 # 2026-09-06：外部链接（充值页等）经 opener 插件交给系统默认浏览器打开
 tauri-plugin-opener = "2"
+# 2026-12-18：「另存为」的保存对话框（IFileDialog 原生封装，无额外服务依赖）
+rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

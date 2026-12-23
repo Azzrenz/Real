@@ -20,6 +20,8 @@ import { MAX_ATTACHMENTS, mergeAttachments, type Attachment } from '../lib/attac
 
 import { useIsMobile } from '../../../shared/lib/viewport';
 import { voiceEngine, type VoiceState } from './voice';
+import { speak } from './speak';
+import { classifyIntent } from './intent';
 
 import './composer.css';
 
@@ -163,7 +165,7 @@ interface Props {
 
   onRemoveSkill: (name: string) => void;
 
-  /** 口令语音（「小易 + 内容」）识别成功后直接发送这段文字；不传则退化为填输入框。 */
+  /** 口令语音（「星星月亮 + 内容」）识别成功后直接发送这段文字；不传则退化为填输入框。 */
   onVoiceSend?: (text: string) => void;
 
   /** Idle label on the send button: the start page calls it "开始", a task calls it "发送". */
@@ -226,17 +228,22 @@ export function Composer({
   const skillBtnRef = useRef<HTMLButtonElement>(null);
 
   const showToast = useToastStore((s) => s.show);
-  // ── 语音输入：话筒按钮 + Ctrl+D 开关；说「小易 …」直接发送、不带口令只填输入框 ──
+  // ── 语音输入：话筒按钮 + Ctrl+D 开关；说「星星月亮 …」直接发送、不带口令只填输入框 ──
   const [voiceState, setVoiceState] = useState<VoiceState>(() => voiceEngine.getState());
+  const [wakeMode, setWakeMode] = useState(() => voiceEngine.isWakeMode());
   const voiceRefs = useRef({ value, onChange, onVoiceSend, t });
   voiceRefs.current = { value, onChange, onVoiceSend, t };
   // 开始聆听那一刻输入框里的底稿：实时预览/定稿都在它下面追加；失败或取消原样恢复
   const voiceBaseRef = useRef<string | null>(null);
+  // 语音唤醒确认态：喊「星星月亮 + 内容」先暂存，说「确认/发送」才真正发送
+  const pendingVoiceRef = useRef<string | null>(null);
+  // 单独喊了「星星月亮」后 10 秒内，下一句不带唤醒词的话当指令
+  const awakeUntilRef = useRef(0);
   useEffect(() => {
     setVoiceState(voiceEngine.getState());
-    // 口令前缀：小易（whisper 同音字兜底：小毅/小义/小仪/小依/小译…）；连喊几声也认
+    // 口令前缀：星星月亮（同音字兜底：兴兴/醒醒、悦亮/越亮…）；连喊几声也认
     const splitWake = (text: string) => {
-      const m = text.match(/^(?:(?:[小晓][易艺意亿毅义仪依译益忆翼议逸])[\s,，。.!！、:：]*)+/);
+      const m = text.match(/^(?:(?:[星兴醒][星兴醒][\s,，。.!！、:：]*[月悦越阅亮][月悦越阅亮])[\s,，。.!！、:：]*)+/);
       if (!m) return { rest: text, wake: false };
       return { rest: text.slice(m[0].length).trim(), wake: true };
     };
@@ -274,7 +281,7 @@ export function Composer({
         if (wake) {
           if (!rest) {
             change(base);
-            useToastStore.getState().show(tr('我在，说吧：「小易 + 要做的事」'), 'info');
+            useToastStore.getState().show(tr('我在，说吧：「星星月亮 + 要做的事」'), 'info');
             return;
           }
           if (sendVoice) {
@@ -290,11 +297,72 @@ export function Composer({
           document.querySelector<HTMLTextAreaElement>('.chat-input-box textarea')?.focus(),
         );
       },
+      onWakeModeChange: (on) => setWakeMode(on),
+      onWakeTranscript: (rawText) => {
+        void (async () => {
+        console.log('[voice] wake transcript:', rawText);
+        const text = rawText.trim().replace(/[。.!！,，]+$/, '');
+        if (!text) return;
+        const { rest, wake } = splitWake(text);
+
+        if (pendingVoiceRef.current !== null) {
+          const intent = await classifyIntent(text);
+          if (intent === 'cancel') {
+            pendingVoiceRef.current = null;
+            voiceRefs.current.onChange('');
+            const msg = t('已取消，没发出去');
+            useToastStore.getState().show(msg, 'info');
+            speak(msg);
+            return;
+          }
+          if (intent === 'confirm') {
+            const finalText = pendingVoiceRef.current;
+            pendingVoiceRef.current = null;
+            const sendVoice = voiceRefs.current.onVoiceSend;
+            if (sendVoice) sendVoice(finalText);
+            awakeUntilRef.current = Date.now() + 10000;
+            return;
+          }
+          const add = wake ? rest : text;
+          if (!add) return;
+          pendingVoiceRef.current += add;
+          // 暂存内容实时写进输入框，用户能看到自己说了什么；静默追加，不重复播报同一句
+          voiceRefs.current.onChange(pendingVoiceRef.current);
+          return;
+        }
+        // 已唤醒：下一句不带唤醒词的话当指令
+        if (!wake && Date.now() < awakeUntilRef.current) {
+          awakeUntilRef.current = 0;
+          pendingVoiceRef.current = text;
+          voiceRefs.current.onChange(text);
+          const msg = t('好的，说「确认发送」我就发出去，也可以继续补充');
+          useToastStore.getState().show(msg, 'info');
+          speak(msg);
+          return;
+        }
+        if (!wake) return;
+        if (!rest) {
+          awakeUntilRef.current = Date.now() + 10000;
+          const msg = t('我在，说吧');
+          useToastStore.getState().show(msg, 'info');
+          speak(msg);
+          return;
+        }
+        awakeUntilRef.current = 0;
+        pendingVoiceRef.current = rest;
+        voiceRefs.current.onChange(rest);
+        const msg = t('好的，说「确认发送」我就发出去，也可以继续补充');
+        useToastStore.getState().show(msg, 'info');
+        speak(msg);
+        })();
+      },
       onError: (msg) => useToastStore.getState().show(msg, 'error'),
     });
+    // 页面加载即进入唤醒监听：喊一声就用，不必先点开关
+    void voiceEngine.startWake();
     return () => {
+      // 唤醒是全局常驻，不随组件卸载关闭；只解绑回调，避免严格模式两次挂载把麦克风关掉
       voiceEngine.bind(null);
-      void voiceEngine.stop(false);
     };
     // 只绑一次：运行时值全走 voiceRefs，避免每次输入重绑 + 打断录音
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -515,7 +583,7 @@ export function Composer({
 
               <span key={n} className="compose-skill-chip" title={t('已挂技能：{name}', { name: n })}>
 
-                <Icon name="flame" size={12} className="compose-skill-icon" />
+                <Icon name="water" size={12} className="compose-skill-icon" />
 
                 <span className="compose-skill-name">{n}</span>
 
@@ -880,13 +948,26 @@ export function Composer({
 
             <button
               type="button"
+              className={`wake-toggle${wakeMode ? ' on' : ''}`}
+              onClick={() => void (wakeMode ? voiceEngine.stopWake() : voiceEngine.startWake())}
+              aria-pressed={wakeMode}
+              title={t(wakeMode
+                ? '待命中：后台监听唤醒词「星星月亮」，喊了才唤醒。点此关闭'
+                : '开启语音唤醒：麦克风常驻监听，喊「星星月亮」即可唤醒并说话（音频不出本机）')}
+            >
+              <span className="wake-toggle-dot" aria-hidden />
+              {wakeMode ? t('待命中') : t('语音唤醒')}
+            </button>
+
+            <button
+              type="button"
               className={`voice-btn voice-btn--${voiceState}`}
               onClick={() => void voiceEngine.toggle()}
               disabled={voiceState === 'processing'}
               aria-pressed={voiceState !== 'off'}
               title={
                 voiceState === 'off'
-                  ? t('语音输入（Ctrl+D）：说「小易 + 要做的事」直接发送，不带口令只填入输入框')
+                  ? t('语音输入（Ctrl+D）：说「星星月亮 + 要做的事」直接发送，不带口令只填入输入框')
                   : voiceState === 'listening'
                     ? t('正在聆听… 点一下或 Ctrl+D 停止并识别')
                     : t('正在识别这句话…')

@@ -2,6 +2,7 @@ import type { SseEvent } from '../../../../services/contracts';
 import type { ChatStoreState, EvolutionCard, EvoItem, Round, SessionChat } from '../../types';
 import type { ToolCard } from '../../../tools/types';
 import { EMPTY_SESSION, nextBubbleId, nextEvoId, nextNarrationId } from '../../lib/nodeFactory';
+import { metaToAttachments } from '../../lib/attachments';
 import { narTail } from '../../narration/pipeline';
 
 export interface ApplyCtx {
@@ -83,7 +84,8 @@ export function applyToolEvent(ctx: ApplyCtx): void {
           return;
         }
     case 'user_interjection': {
-          const text = String(((event.payload ?? {}) as { text?: unknown }).text ?? '').trim();
+          const p = (event.payload ?? {}) as { text?: unknown; attachments?: unknown };
+          const text = String(p.text ?? '').trim();
           if (!text) return;
           const r = ensureLive();
           if (!r) return;
@@ -96,7 +98,13 @@ export function applyToolEvent(ctx: ApplyCtx): void {
             else nodes.push({ type: 'narration', id: nextNarrationId(), text: tail });
             delete narTail[sessionId];
           }
-          nodes.push({ type: 'user_bubble', id: nextBubbleId(), text });
+          const attachments = metaToAttachments(p.attachments);
+          nodes.push({
+            type: 'user_bubble',
+            id: nextBubbleId(),
+            text,
+            ...(attachments.length > 0 ? { attachments } : {}),
+          });
           set({
             sessions: {
               ...get().sessions,

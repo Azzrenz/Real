@@ -245,6 +245,7 @@ pub async fn build_history(pool: &sqlx::SqlitePool, session_id: &str) -> AppResu
         deep_cut = govern::deep_cut_tokens(cold),
         "装配期：改写闸门判定（冷或越线才动）"
     );
+    let mut digested_turns = 0usize;
     if may_rewrite {
         // ① 深压（回合边界归档）—— 与 ②③ 同闸门：热缓存下不动历史一根毫毛
         archive_old_tasks(&mut items, pool, session_id, cold).await;
@@ -277,10 +278,50 @@ pub async fn build_history(pool: &sqlx::SqlitePool, session_id: &str) -> AppResu
             "装配期改写闸门：热缓存且未越窗口线 —— 本轮跳过去冗余改写，保住前缀缓存"
         );
     }
+    // ③c 回合摘要化：窗口外回合原文 → 摘要卡（附原文包指针）。
+    //     最近 `keep_turns` 回合保留原文 = 有界回放；无卡的回合保持原文（安全降级）。
+    //     默认与其它改写同闸门（热缓存下不动，守前缀缓存）；`REAL_DIGEST_ALWAYS=1` 可每轮滚窗。
+    //     与 items 平行的 `item_ids`/`item_orig` 一起 splice —— 后续 persist_rewrites 依赖对齐。
+    if crate::agent::memory::turn_digest::enabled()
+        && (may_rewrite
+            || crate::agent::memory::turn_digest::always_on()
+            || crate::agent::memory::turn_digest::gate_due(input_tokens))
+    {
+        let cards = crate::agent::memory::turn_digest::load_cards(pool, session_id).await;
+        if !cards.is_empty() {
+            let inter: HashSet<String> =
+                crate::db::repos::interjection_message_ids(pool, session_id)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+            let chapters = crate::agent::memory::turn_digest::load_chapters(pool, session_id).await;
+            let before_digest = items_bytes(&items);
+            digested_turns = crate::agent::memory::turn_digest::rollup_history_with_chapters(
+                &mut items,
+                &mut item_ids,
+                &mut item_orig,
+                &inter,
+                &cards,
+                crate::agent::memory::turn_digest::keep_turns(),
+                session_id,
+                &chapters,
+            );
+            if digested_turns > 0 {
+                record_rewrite(pool, session_id, "turn_digest", before_digest, &items).await;
+                tracing::info!(
+                    session = %session_id,
+                    digested_turns,
+                    "回合摘要化：窗口外回合 → 读侧摘要卡（有界窗口保留最近回合原文）"
+                );
+            }
+        }
+    }
     // ④ 退场落库：把上面的改写写回库（原文先落 spill）——此后重建读到同一形态。
     persist_rewrites(pool, session_id, &items, &item_ids, &item_orig).await;
     // ⑤ 正文摘要接力（**改长度**：整段 splice 成一条摘要 + 原文落回合包）——
-    if may_rewrite {
+    //    摘要卡回合化已经做过摘要时让位：两套摘要叠加会错位（旧模板按 turn_logs seq 对齐）。
+    if may_rewrite && digested_turns == 0 {
         archive_old_body(&mut items, pool, session_id, cold).await;
     }
     // ⑥ 工具配对闭合（**唯一出口**，必须放在所有改写之后；**不受闸门约束** ——
@@ -289,8 +330,19 @@ pub async fn build_history(pool: &sqlx::SqlitePool, session_id: &str) -> AppResu
         "回合被中断：该工具调用声明后未执行（服务重启/取消），此输出为配对闭合占位——需要则重新发起",
     );
     // ⑦ 发送前按比例裁：历史只留窗口的 `SEND_SAFE_PERMILLE`‰，多的从最老处整条删。
+    //    读侧摘要卡（队首连续那几张）是旧回合的唯一索引——先摘出，裁完再放回，不许被当旧回合一起裁掉。
     let before_ceiling = items_bytes(&items);
+    let mut keep_cards: Vec<InputItem> = Vec::new();
+    while matches!(items.first(), Some(it) if crate::agent::memory::turn_digest::is_digest_card(it)) {
+        keep_cards.push(items.remove(0));
+    }
     let dropped = enforce_token_ceiling(&mut items);
+    if !keep_cards.is_empty() {
+        let mut merged = Vec::with_capacity(items.len() + keep_cards.len());
+        merged.extend(keep_cards);
+        merged.extend(items);
+        items = merged;
+    }
     if dropped > 0 {
         record_rewrite(pool, session_id, "send_cap", before_ceiling, &items).await;
         tracing::warn!(

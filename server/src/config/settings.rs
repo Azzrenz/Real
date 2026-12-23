@@ -13,6 +13,28 @@ pub fn set_agent_mode(mode: &str) {
     AGENT_MODE.store(match mode { "tools" => 1, "freehand" => 2, _ => 0 }, Ordering::SeqCst);
 }
 
+/// 本地辅助（Engram 静态知识表 / 经验检索）总开关：1=开（默认） 0=关；设置面板可切，热生效。
+pub static AUX_LOCAL: AtomicU8 = AtomicU8::new(1);
+
+pub fn set_aux_local(on: bool) {
+    AUX_LOCAL.store(if on { 1 } else { 0 }, Ordering::SeqCst);
+}
+
+pub fn aux_local_on() -> bool {
+    AUX_LOCAL.load(Ordering::SeqCst) != 0
+}
+
+/// 本地辅助·语义命中（bge-m3 语义向量检索）开关：1=开（默认） 0=关；热生效。
+pub static AUX_SEMANTIC: AtomicU8 = AtomicU8::new(1);
+
+pub fn set_aux_semantic(on: bool) {
+    AUX_SEMANTIC.store(if on { 1 } else { 0 }, Ordering::SeqCst);
+}
+
+pub fn aux_semantic_on() -> bool {
+    AUX_SEMANTIC.load(Ordering::SeqCst) != 0
+}
+
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
@@ -31,6 +53,13 @@ pub struct RuntimeSettings {
     pub provider_bases: HashMap<String, String>,
     /// 按模型的思考强度偏好：模型 id → low/high/max/none（未设 = 跟随全局档位）
     pub model_efforts: HashMap<String, String>,
+    /// 云端模型显式覆盖（仅 env `REAL_AUX_MODEL`）：短输出任务默认跟主模型；设定则另指一个云端模型。
+    /// 注意：本地辅助（Engram 检索 / bge-m3 语义命中）是另一套东西，不走这里。
+    pub aux_model: Option<String>,
+    /// 本地辅助（Engram 静态知识表 / 经验检索 / 语义查表）总开关；默认开。
+    pub aux_local: bool,
+    /// 本地辅助·语义命中（bge-m3 语义向量）开关；默认开。
+    pub aux_semantic: bool,
     /// 电脑操作（CUA）开关：截图 + 鼠标键盘。默认开；设置面板可关。
     pub computer_use: bool,
     /// 电脑操作模式：`background`（默认，后台语义通道：UIA 元素 + Pattern，不截屏/不碰鼠标/不抢焦点）
@@ -55,6 +84,12 @@ impl RuntimeSettings {
             provider_keys: HashMap::new(),
             provider_bases: HashMap::new(),
             model_efforts: HashMap::new(),
+            aux_model: std::env::var("REAL_AUX_MODEL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+            aux_local: !matches!(std::env::var("REAL_AUX_LOCAL").ok().as_deref(), Some("0") | Some("off") | Some("false")),
+            aux_semantic: !matches!(std::env::var("REAL_AUX_SEMANTIC").ok().as_deref(), Some("0") | Some("off") | Some("false")),
             computer_use: true,
             computer_use_mode: "background".into(),
             agent_mode: "strict".into(),
@@ -113,6 +148,16 @@ impl RuntimeSettings {
                         tracing::warn!(value = %v, "computer_use_mode 非法，回退 background");
                         self.computer_use_mode = "background".into();
                     }
+                }
+                "aux_model" => {
+                    let t = v.trim();
+                    self.aux_model = if t.is_empty() { None } else { Some(t.to_string()) };
+                }
+                "aux_local" => {
+                    self.aux_local = !matches!(v.as_str(), "0" | "off" | "false");
+                }
+                "aux_semantic" => {
+                    self.aux_semantic = !matches!(v.as_str(), "0" | "off" | "false");
                 }
                 "agent_mode" => {
                     if matches!(v.as_str(), "strict" | "tools" | "freehand") {
@@ -341,10 +386,14 @@ static TUNING: Tuning = Tuning {
     retire_cold_secs: std::sync::atomic::AtomicI64::new(DEF_RETIRE_COLD_SECS),
 };
 
-/// 便宜模型选择（成本治理）：短输出辅助任务（标题/进化）路由到**档案声明的廉价模型**。
+/// 云端短输出任务（摘要卡、工作流提炼、标题、进化）用哪个模型：
+/// **云端都是主模型**——默认一律用当前主模型；只有显式覆盖（`aux_model` 设置 / `REAL_AUX_MODEL`）
+/// 才另指一个云端模型。不再自动路由到别家风商档案声明的「廉价模型」（GLM 曾因此 429 白等）。
 pub fn cheap_model(s: &RuntimeSettings, main: &str) -> String {
-    crate::model::catalog::cheap_model_of(|id| s.provider_key(id).is_some(), main)
-        .unwrap_or_else(|| main.to_string())
+    if let Some(m) = s.aux_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        return m.to_string();
+    }
+    main.to_string()
 }
 
 pub fn tuning() -> &'static Tuning {

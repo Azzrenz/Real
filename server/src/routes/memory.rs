@@ -2,7 +2,7 @@
 
 use crate::agent::memory::journal;
 use crate::db::repos;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -177,13 +177,108 @@ pub async fn stats_get(State(state): State<AppState>, Query(q): Query<WorkspaceQ
         })
         .count();
     let old = themes.len().saturating_sub(fresh_today + fresh_week);
+    let cockpit = cockpit_json(&state.pool).await;
     Ok(Json(json!({
         "themes_total": themes.len(),
         "themes_permanent": permanent,
         "themes_regular": themes.len().saturating_sub(permanent),
         "prefs_count": prefs.len(),
         "freshness": { "today": fresh_today, "week": fresh_week, "old": old },
+        "cockpit": cockpit,
     })))
+}
+
+/// 记忆体检：摘要卡/阶段卡、工作流注册表、工具记忆、离线整理、
+/// 最近 30 次 llm.usage 的 input/cached 均值、近 24h ctx.rewrite 省字节、Engram 命中统计。
+/// 经验（观测接口）：单项统计失败按 0 处理不拖垮整接口；返回体先算好子 JSON 再塞进 `json!`，避免宏递归过深。
+/// 经验（观测接口）：单项统计失败按 0 处理不拖垮整接口；返回体先算好子 JSON 再塞进 `json!`，避免宏递归过深。
+async fn cockpit_json(pool: &sqlx::SqlitePool) -> Value {
+    async fn one(pool: &sqlx::SqlitePool, sql: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>(sql)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0)
+    }
+    let digests = one(pool, "SELECT COUNT(*) FROM turn_digests").await;
+    let digest_sessions = one(pool, "SELECT COUNT(DISTINCT session_id) FROM turn_digests").await;
+    let chapters = one(pool, "SELECT COUNT(*) FROM turn_chapters").await;
+    let wf_qualified = one(pool, "SELECT COUNT(*) FROM turn_workflows WHERE status = 'qualified'").await;
+    let wf_quarantined = one(pool, "SELECT COUNT(*) FROM turn_workflows WHERE status = 'quarantined'").await;
+    let wf_retired = one(pool, "SELECT COUNT(*) FROM turn_workflows WHERE status = 'retired'").await;
+    let wf_promoted = one(pool, "SELECT COUNT(*) FROM turn_workflows WHERE source = 'consolidated'").await;
+    let wf_hits = one(pool, "SELECT COALESCE(SUM(hits), 0) FROM turn_workflows").await;
+    let wf_ok = one(pool, "SELECT COALESCE(SUM(used_ok), 0) FROM turn_workflows").await;
+    let wf_fail = one(pool, "SELECT COALESCE(SUM(used_fail), 0) FROM turn_workflows").await;
+    let tool_rows = one(pool, "SELECT COUNT(*) FROM tool_usage").await;
+    let tool_promoted = one(pool, "SELECT COUNT(*) FROM tool_usage WHERE promoted = 1").await;
+    let tool_uses = one(pool, "SELECT COALESCE(SUM(uses), 0) FROM tool_usage").await;
+    let tool_ok = one(pool, "SELECT COALESCE(SUM(used_ok), 0) FROM tool_usage").await;
+    let tool_fail = one(pool, "SELECT COALESCE(SUM(used_fail), 0) FROM tool_usage").await;
+    let consolidations = one(pool, "SELECT COUNT(*) FROM memory_consolidations").await;
+    let last_consolidated: Option<String> =
+        sqlx::query_scalar("SELECT MAX(ran_at) FROM memory_consolidations")
+            .fetch_one(pool)
+            .await
+            .ok()
+            .flatten();
+
+    // 最近 30 次调用：平均 input / cached → 缓存命中率
+    let (avg_input, avg_cached): (Option<f64>, Option<f64>) = sqlx::query_as(
+        "SELECT AVG(i), AVG(c) FROM (
+            SELECT CAST(json_extract(payload_json, '$.input') AS REAL) AS i,
+                   CAST(json_extract(payload_json, '$.cached') AS REAL) AS c
+              FROM events WHERE kind = 'llm.usage' ORDER BY id DESC LIMIT 30)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or((None, None));
+    let cache_hit_pct = match (avg_input, avg_cached) {
+        (Some(i), Some(c)) if i > 0.0 => ((c / i) * 1000.0).round() / 10.0,
+        _ => 0.0,
+    };
+
+    // 近 24h 改写记录：按来源聚合 次数 + 省字节
+    let rew: Vec<(Option<String>, i64, i64)> = sqlx::query_as(
+        "SELECT json_extract(payload_json, '$.source') AS s, COUNT(*),
+                COALESCE(SUM(CAST(json_extract(payload_json, '$.saved_bytes') AS INTEGER)), 0)
+           FROM events
+          WHERE kind = 'ctx.rewrite' AND created_at >= datetime('now', '-1 day')
+          GROUP BY s ORDER BY 3 DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let rewrites: Vec<Value> = rew
+        .into_iter()
+        .map(|(src, n, saved)| {
+            json!({"source": src.unwrap_or_else(|| "unknown".into()), "count": n, "saved_bytes": saved})
+        })
+        .collect();
+
+    let engram = crate::agent::memory::engram::status_json().await;
+    let compiler = crate::context_compiler::stats_json(pool).await;
+    json!({
+        "digests": { "cards": digests, "sessions": digest_sessions, "chapters": chapters },
+        "workflows": {
+            "qualified": wf_qualified, "quarantined": wf_quarantined, "retired": wf_retired,
+            "promoted": wf_promoted, "hits": wf_hits, "used_ok": wf_ok, "used_fail": wf_fail,
+        },
+        "tools": {
+            "rows": tool_rows, "promoted": tool_promoted, "uses": tool_uses,
+            "used_ok": tool_ok, "used_fail": tool_fail,
+        },
+        "consolidations": { "runs": consolidations, "last_at": last_consolidated },
+        "usage": {
+            "avg_input": avg_input.unwrap_or(0.0).round(),
+            "avg_cached": avg_cached.unwrap_or(0.0).round(),
+            "cache_hit_pct": cache_hit_pct,
+        },
+        "rewrites_24h": rewrites,
+        "engram": engram,
+        "warmup": crate::agent::memory::warmup::status_json(),
+        "adaptive": crate::agent::memory::adaptive::status_json(),
+        "compiler": compiler,
+    })
 }
 
 /// 记忆文件列表：该项目下的长期知识与任务记忆（`.md`），按修改时间倒序。
@@ -240,4 +335,58 @@ fn collect_md(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<Value
                 .unwrap_or(0),
         }));
     }
+}
+
+/// 手动触发一次记忆离线整理（工作流注册表：合并 / 晋升 / 退休）；返回统计。
+pub async fn consolidate_post(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let rep = crate::agent::memory::consolidate::run_once(&state.pool, "manual").await?;
+    Ok(Json(json!({ "ok": true, "report": rep })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProposalBody {
+    #[serde(default)]
+    pub workspace: String,
+}
+
+/// 长期记忆文件化视图：memory.md 索引对应的事实清单 + 待批准的整理提案（只出提案，批准才写）。
+pub async fn proposals_get(
+    State(state): State<AppState>,
+    Query(q): Query<WorkspaceQuery>,
+) -> AppResult<Json<Value>> {
+    let ws = resolve_workspace(&state.pool, &q.workspace).await;
+    crate::agent::memory::facts::ensure_store(&ws);
+    let facts = crate::agent::memory::facts::list_facts(&ws);
+    let props = crate::agent::memory::facts::list_proposals(&ws);
+    Ok(Json(json!({
+        "workspace": ws,
+        "index_path": crate::agent::memory::facts::index_path(&ws).display().to_string(),
+        "facts": facts.iter().map(|f| json!({
+            "id": f.id, "kind": f.kind, "summary": f.summary, "file": f.file,
+        })).collect::<Vec<_>>(),
+        "proposals": props,
+    })))
+}
+
+/// 批准一条长期记忆提案（add→落 facts；merge→改写目标；retire→移入 retired/）。
+pub async fn proposal_approve(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ProposalBody>,
+) -> AppResult<Json<Value>> {
+    let ws = resolve_workspace(&state.pool, &body.workspace).await;
+    let p = crate::agent::memory::facts::approve_proposal(&ws, &id)
+        .map_err(AppError::Validation)?;
+    Ok(Json(json!({"ok": true, "applied": p})))
+}
+
+/// 拒绝一条提案（丢弃，不动任何文件）。
+pub async fn proposal_reject(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ProposalBody>,
+) -> AppResult<Json<Value>> {
+    let ws = resolve_workspace(&state.pool, &body.workspace).await;
+    crate::agent::memory::facts::reject_proposal(&ws, &id).map_err(AppError::Validation)?;
+    Ok(Json(json!({"ok": true})))
 }

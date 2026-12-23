@@ -22,6 +22,9 @@ mod tests {
             provider_keys: HashMap::new(),
             provider_bases: HashMap::new(),
             model_efforts: HashMap::new(),
+            aux_model: None,
+            aux_local: true,
+            aux_semantic: true,
             computer_use: true,
             computer_use_mode: "background".into(),
             agent_mode: "strict".into(),
@@ -280,4 +283,37 @@ fn 按模型档位优先于全局规则_off仍然最优先() {
     // 非法值不进结果
     prefs.insert("glm-5.3-flash".to_string(), "weird".to_string());
     assert_eq!(crate::config::settings::resolve_effort_for("glm-5.3-flash", "on", "low", "你好", &prefs), "max");
+}
+
+#[test]
+fn aux_model_setting_overrides_archive_cheap_model() {
+    use std::collections::HashMap;
+    let mut s = crate::config::settings::RuntimeSettings {
+        llm_mode: crate::config::LlmMode::Real,
+        api_key: Some("ds-key".into()),
+        base_url: "https://api.deepseek.com".into(),
+        model: "deepseek-flash".into(),
+        default_system_prompt: String::new(),
+        thinking_mode: "auto".into(),
+        thinking_effort: "medium".into(),
+        provider_keys: HashMap::new(),
+        provider_bases: HashMap::new(),
+        model_efforts: HashMap::new(),
+        aux_model: None,
+        aux_local: true,
+        aux_semantic: true,
+        computer_use: true,
+        computer_use_mode: "background".into(),
+        agent_mode: "strict".into(),
+        real_guard_interval: "12h".into(),
+    };
+    s.provider_keys.insert("glm".into(), "glm-key".into());
+    // 云端都是主模型：未显式覆盖时短任务也用当前主模型（不再自动路由到别家档案的廉价模型）
+    assert_eq!(cheap_model(&s, "deepseek-flash"), "deepseek-flash");
+    // 仅显式覆盖（env/设置）才另指一个云端模型
+    s.aux_model = Some("glm-5.3-flash".into());
+    assert_eq!(cheap_model(&s, "deepseek-flash"), "glm-5.3-flash");
+    s.aux_model = None;
+    s.provider_keys.clear();
+    assert_eq!(cheap_model(&s, "deepseek-flash"), "deepseek-flash");
 }

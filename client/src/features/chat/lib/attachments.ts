@@ -88,27 +88,35 @@ export function toPayload(list: Attachment[]): Array<{ name: string; data_url: s
   return list.map((a) => ({ name: a.name, data_url: a.dataUrl, ...(a.label ? { label: a.label } : {}) }));
 }
 
+/** 服务端附件元数据（item_json.attachments / user_interjection 事件的 attachments）→ 前端 Attachment。
+ *  meta 形如 {name, kind, preview, data_url, label}；label 必须保留——气泡里 [图片N] 内联缩略图靠它对号。 */
+export function metaToAttachments(meta: unknown): Attachment[] {
+  if (!Array.isArray(meta)) return [];
+  const out: Attachment[] = [];
+  meta.forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object') return;
+    const r = raw as Record<string, unknown>;
+    const name = typeof r.name === 'string' ? r.name : '';
+    const dataUrl = typeof r.data_url === 'string' ? r.data_url : '';
+    if (!name) return;
+    const label = typeof r.label === 'string' && r.label ? r.label : undefined;
+    out.push({
+      id: `hist-${i}-${name}`,
+      name,
+      size: 0,
+      kind: r.kind === 'image' ? 'image' : 'file',
+      dataUrl,
+      ...(label ? { label } : {}),
+    });
+  });
+  return out;
+}
+
 export function parseMessageAttachments(itemJson: string | null): Attachment[] {
   if (!itemJson) return [];
   try {
     const o = JSON.parse(itemJson) as { attachments?: unknown };
-    if (!Array.isArray(o.attachments)) return [];
-    const out: Attachment[] = [];
-    o.attachments.forEach((raw, i) => {
-      if (!raw || typeof raw !== 'object') return;
-      const r = raw as Record<string, unknown>;
-      const name = typeof r.name === 'string' ? r.name : '';
-      const dataUrl = typeof r.data_url === 'string' ? r.data_url : '';
-      if (!name) return;
-      out.push({
-        id: `hist-${i}-${name}`,
-        name,
-        size: 0,
-        kind: r.kind === 'image' ? 'image' : 'file',
-        dataUrl,
-      });
-    });
-    return out;
+    return metaToAttachments(o.attachments);
   } catch {
     return [];
   }

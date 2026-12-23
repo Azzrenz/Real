@@ -2,6 +2,7 @@
 import type { Message, SseEvent, ToolCall } from '../../../services/contracts';
 import type { ChatNode, ChatStoreState, Round } from '../types';
 import type { AsstTool } from '../lib/replayHelpers';
+import { parseMessageAttachments } from '../lib/attachments';
 import { mapToolStatus, parseArgs, toolSummary } from '../lib/replayHelpers';
 import {
   EMPTY_SESSION,
@@ -160,10 +161,12 @@ export function createReplay(
           cancelled = ij0?.cancelled === true;
         } catch { /* malformed item_json: treat it as a plain user event */ }
         if (ij) {
+          const ijAtts = parseMessageAttachments(m.item_json);
           curNodes.push({
             type: 'user_bubble',
             id: nextBubbleId(),
             text: typeof m.content === 'string' ? m.content : '',
+            ...(ijAtts.length > 0 ? { attachments: ijAtts } : {}),
             ...(cancelled ? { cancelled: true } : {}),
           });
           continue;

@@ -7,6 +7,7 @@ import type {
   ToolCall,
 } from '../../services/contracts';
 import type { ToolCard } from '../tools/types';
+import type { Attachment } from './lib/attachments';
 
 export interface ThinkRow {
   type: 'think';
@@ -52,6 +53,8 @@ export interface UserBubbleRow {
   id: number;
   text: string;
   cancelled?: boolean;
+  /** 插话携带的附件（运行中带图插话）：气泡回显图片/文件名。 */
+  attachments?: Attachment[];
 }
 
 export interface Round {

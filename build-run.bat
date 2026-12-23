@@ -163,6 +163,29 @@ goto eof
 :backend_ok
 echo        backend is up (log: %LOG%)
 
+rem ---- Local experience services: bge-m3 (8082) / qwen3-1.7b (8083) -------
+rem D:\606\2026-12-17-23-02-05 experience system depends on these llama-server:
+rem   8082 bge-m3      embeddings  -ngl 99 (GPU); -b/-ub 4096 (default 512 -> 500 on batch)
+rem   8083 qwen3-1.7b  polish      (--jinja chat template)
+rem Skip when the port is already listening (idempotent); never blocks Real startup.
+set "LLAMA_DIR=D:\AI Model\vendor\llama-b9935-cuda"
+set "BGE_MODEL=D:\AI Model\embedding\bge-m3-Q8_0.gguf"
+set "QWEN_MODEL=D:\AI Model\small\qwen3-1.7b-q4km.gguf"
+if not exist "%LLAMA_DIR%\llama-server.exe" goto llama_skip
+powershell -NoProfile -Command "try{$c=New-Object Net.Sockets.TcpClient;$c.Connect('127.0.0.1',8082);$c.Close();exit 0}catch{exit 1}"
+if not errorlevel 1 goto bge_ready
+if not exist "%BGE_MODEL%" goto bge_ready
+echo        starting bge-m3 on 8082...
+start "" /B /D "%LLAMA_DIR%" llama-server.exe -m "%BGE_MODEL%" --port 8082 --host 127.0.0.1 -c 8192 -b 4096 -ub 4096 -ngl 99 --threads 4 --embedding >> "%LOGDIR%\bge-m3.log" 2>&1
+:bge_ready
+powershell -NoProfile -Command "try{$c=New-Object Net.Sockets.TcpClient;$c.Connect('127.0.0.1',8083);$c.Close();exit 0}catch{exit 1}"
+if not errorlevel 1 goto qwen_ready
+if not exist "%QWEN_MODEL%" goto qwen_ready
+echo        starting qwen3-1.7b on 8083...
+start "" /B /D "%LLAMA_DIR%" llama-server.exe -m "%QWEN_MODEL%" --port 8083 --host 127.0.0.1 -c 4096 -ngl 99 --threads 6 --jinja >> "%LOGDIR%\qwen3.log" 2>&1
+:qwen_ready
+:llama_skip
+
 echo        starting the Real window -- Tauri compiles it on first run,
 echo        which can take a few minutes too.
 cd /d "%~dp0client"
@@ -170,8 +193,13 @@ rem Tauri's beforeDevCommand (npm run dev) binds 8618 itself. A Vite child
 rem left behind by a cancelled run still owns that port, so clear it first.
 rem Only kill a listener whose command line is actually vite.js -- never an
 rem unrelated program that happens to use 8618.
+rem Fast path: bind probe (no WMI, ~0ms). Get-NetTCPConnection / Get-CimInstance
+rem have been observed to hang system-wide (netstat too), which froze the whole
+rem launcher on this line for minutes. Only when the port is actually taken do we
+rem fall back to the WMI lookup -- wrapped in a 6s hard timeout so a wedged WMI
+rem service can never stall startup again.
 echo        checking port 8618 for a stale Vite...
-powershell -NoProfile -Command "$ErrorActionPreference='SilentlyContinue'; $c=Get-NetTCPConnection -LocalPort 8618 -State Listen | Select-Object -First 1; if ($c) { $p=Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $c.OwningProcess); if ($p -and $p.CommandLine -match 'vite') { Stop-Process -Id $c.OwningProcess -Force; Write-Host ('       stopped stale Vite PID ' + $c.OwningProcess) } else { Write-Host ('       port 8618 is held by PID ' + $c.OwningProcess + ' (' + $p.Name + '); leaving it alone') } }"
+powershell -NoProfile -Command "$ErrorActionPreference='SilentlyContinue'; try{$l=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,8618);$l.Start();$l.Stop();Write-Host '       port 8618 is free';exit 0}catch{}; $j=Start-Job -ArgumentList 8618 { param($port) $c=Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -First 1; if($c){ Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $c.OwningProcess) } }; if(Wait-Job $j -Timeout 6){ $p=Receive-Job $j; if($p -and $p.CommandLine -match 'vite'){ Stop-Process -Id $p.ProcessId -Force; Write-Host ('       stopped stale Vite PID ' + $p.ProcessId) } else { Write-Host ('       port 8618 is held by PID ' + $p.ProcessId + ' (' + $p.Name + '); leaving it alone') } } else { Write-Host '       port 8618 is taken and process query timed out; skipping stale-Vite check' }; Remove-Job $j -Force"
 call npm run tauri dev
 goto eof
 

@@ -305,7 +305,7 @@ export default function App() {
   if (booting) {
     return (
       <div className="boot">
-        <Icon name="flame" size={26} className="boot-flame" />
+        <Icon name="water" size={26} className="boot-flame" />
         <span className="boot-name">Real</span>
         <span className="boot-hint">{t('火种点燃中…')}</span>
       </div>
@@ -378,7 +378,7 @@ export default function App() {
               <div className="empty-state">
                 <div className="empty-inner">
                   <div className="empty-brand">
-                    <Icon name="flame" size={44} className="mark" />
+                    <Icon name="water" size={44} className="mark" />
                     <h2>Real</h2>
                     <p className="slogan">{t('星火可以燎原')}</p>
                   </div>

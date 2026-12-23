@@ -189,7 +189,9 @@ export const ThinkRowView = memo(function ThinkRowView({ row }: { row: ThinkRow;
     const wasActive = prevActiveRef.current;
     prevActiveRef.current = active;
     if (active) {
-      if (hasBody) foldOpenNow();
+      // 推理进行中**默认收起**，不自动展开：想看时用户自己点标题打开（「需要看的时候再打开」）。
+      // 旧行为是 hasBody 一到位就 foldOpenNow —— 模型一推理整屏都是思考原文。
+      if (openRef.current) foldOpenNow();
     } else if (wasActive) {
       if (openRef.current) foldAnimatedClose();
       else setOpen(false);

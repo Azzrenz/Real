@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Real Agent 后端入口
 
 mod agent;
@@ -5,6 +6,7 @@ mod auth;
 mod backbone;
 mod config;
 mod confirm;
+mod context_compiler;
 mod cost;
 mod db;
 mod domains;
@@ -58,6 +60,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     // 模型目录自检：有条目没登记版本名就告警（界面会退回显示 API 名，用户看不出是哪版）
     model::catalog::warn_on_missing_labels();
+    // 本地经验查表服务自启（后台、幂等）：bge-m3(8082) 供 engram 语义层与经验语义兜底使用；
+    // 已在线则立即返回，不在线则拉起 `start-embedding.bat`（不杀已有进程，失败只记日志）。
+    tokio::spawn(async {
+        agent::memory::engram::ensure_embedding().await;
+    });
     tracing::info!(
         reasoning_placeholder = agent::history::reasoning_placeholder_enabled(),
         drop_prev_tool_outputs = agent::history::drop_prev_tool_outputs_enabled(),
@@ -73,6 +80,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db::set_global_pool(&pool);
     // Agent 身份层播种（幂等）：表为空时建一个默认 Agent，界面第一次打开就有个能改的名字
     agent::persona::seed_if_empty(&pool).await;
+    // 工作流经验种子（WorkBuddy 侧沉淀 → 全局卡；幂等；文件不存在则跳过）
+    agent::memory::turn_workflow::seed_builtin(&pool).await;
+    agent::memory::engram::load_feedback(&pool).await;
     // 清理 confirm 瞬时事件（防回放触发遮罩）
     match db::repos::purge_confirm_events(&pool).await {
         Ok(n) => {
@@ -233,6 +243,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_mode = settings.read().await.agent_mode.clone();
     registry.set_agent_mode(&initial_mode);
     config::settings::set_agent_mode(&initial_mode);
+    config::settings::set_aux_local(settings.read().await.aux_local);
+    config::settings::set_aux_semantic(settings.read().await.aux_semantic);
     tracing::info!(tools = ?registry.tool_names(), mode = %initial_mode, "工具注册表就绪");
 
     // ---- 状态 ----
@@ -255,6 +267,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ---- 会话退场扫描器（缓慢退出清场）----
     crate::agent::history::spawn_retirement_sweeper(state.pool.clone());
+    // ---- 记忆离线整理器（工作流卡合并/晋升/退休 + 工具晋升 + 长期事实提案）----
+    crate::agent::memory::consolidate::spawn_consolidator(state.clone());
 
     // ---- spill 清理器（全文层的回收）----
     crate::mcp::spill::spawn_spill_sweeper(state.pool.clone());

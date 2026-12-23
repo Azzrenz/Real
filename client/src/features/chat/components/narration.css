@@ -235,16 +235,16 @@
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
-/* English terms are tinted rather than merely coloured: a medium weight plus the body tracking
-   keeps them legible at this colour, which is dark enough to sit on a light surface. */
+/* English terms are tinted only; body weight keeps Latin from jumping a step heavier than the
+   surrounding text (the 500 step lands on Segoe UI Variable's Semibold instance). */
 .narration-md .en-term, .flow-narration .prose .en-term {
   color: var(--en-term, inherit);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-regular);
   letter-spacing: var(--ls-body);
 }
 
 .answer-block.prose .en-term {
   color: var(--en-term, inherit);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-regular);
   letter-spacing: var(--ls-body);
 }

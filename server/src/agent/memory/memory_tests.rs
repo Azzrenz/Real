@@ -140,7 +140,7 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::db::repos::insert_interjection(&pool, &s.id, "旧插话", "append", Some(&msg.id))
+        crate::db::repos::insert_interjection(&pool, &s.id, "旧插话", "append", Some(&msg.id), None)
             .await
             .unwrap();
         assert_eq!(

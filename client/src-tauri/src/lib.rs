@@ -115,6 +115,8 @@ pub fn run() {
             list_dir,
             list_drives,
             write_preview_text,
+            open_file_window,
+            save_file_as,
             reveal_in_folder,
             open_external_path,
             git_state,
@@ -606,6 +608,84 @@ async fn open_external_path(path: String) -> Result<(), String> {
 #[tauri::command]
 async fn write_preview_text(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("保存失败：{e}"))
+}
+
+/// 文件预览独立窗口的标签前缀，与 capabilities/file-preview.json 的 `file-preview-*` 对应。
+const FILE_WIN_PREFIX: &str = "file-preview-";
+
+/// 路径 → 稳定的窗口标签（FNV-1a）：同一路径复用同一窗口，不至于开出一堆。
+fn file_window_label(path: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{FILE_WIN_PREFIX}{h:016x}")
+}
+
+/// 在独立窗口里打开一个文件预览（已存在则唤起）。
+///
+/// 与 open_skill_window 同一构法：窗口由 Rust 建而非前端 `new WebviewWindow`，
+/// 主窗口不需要 `core:webview:allow-create-webview-window` 权限。路径走初始化脚本
+/// 注入，前端渲染前就有值。原生标题栏（decorations 不关），零自绘成本。
+#[tauri::command]
+async fn open_file_window(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    let path = path.trim().to_string();
+    if path.is_empty() || !std::path::Path::new(&path).is_file() {
+        return Err(format!("文件不存在：{path}"));
+    }
+    let label = file_window_label(&path);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(label);
+    }
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let init = format!(
+        "window.__REAL_FILE__ = {};",
+        serde_json::to_string(&path).map_err(|e| e.to_string())?
+    );
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(name.clone())
+        .inner_size(1000.0, 900.0)
+        .min_inner_size(420.0, 320.0)
+        .initialization_script(init)
+        .build()
+        .map_err(|e| format!("创建预览窗口失败: {e}"))?;
+    Ok(label)
+}
+
+/// 「另存为」：弹系统保存对话框，把当前预览的文件原样复制到用户选的位置。
+///
+/// 只做**字节级复制**，不经过前端读内容——几百 MB 的成片不需要进 IPC；路径 scope
+/// 同 open_external_path 的理由，留在壳层。用户取消返回 Ok(None)，前端按取消静音处理。
+#[tauri::command]
+async fn save_file_as(path: String) -> Result<Option<String>, String> {
+    let src = std::path::PathBuf::from(path.trim());
+    if !src.is_file() {
+        return Err(format!("文件不存在：{}", src.display()));
+    }
+    let default_name = src
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".into());
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .save_file();
+        match target {
+            Some(dest) => std::fs::copy(&src, &dest)
+                .map(|_| Some(dest.to_string_lossy().into_owned()))
+                .map_err(|e| format!("保存失败：{e}")),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| format!("保存失败：{e}"))?
 }
 
 // ============================================================================

@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 
 export type IconName =
-  | 'flame'
+  | 'water'
   | 'plus'
   | 'x'
   | 'send'
@@ -47,6 +47,9 @@ export type IconName =
   | 'image'
   | 'sheet'
   | 'data'
+  | 'more'
+  | 'window'
+  | 'save'
 
 const PATHS: Record<IconName, ReactNode> = {
   /* 文件类型用的四个 glyph：代码 / 图片 / 表格 / 数据。
@@ -85,7 +88,10 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M12 7v5l4 2" />
     </>
   ),
-  flame: <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />,
+  /* 水滴（品牌标）：与全站图标同 24 网格 1.8 线宽，金色由 .water-* 样式给。 */
+  water: (
+    <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z" />
+  ),
   plus: (
     <>
       <line x1="12" y1="5" x2="12" y2="19" />
@@ -274,6 +280,27 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   'thumb-up': (
     <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4.33A2.31 2.31 0 0 1 2 19.7v-7a2.31 2.31 0 0 1 2.33-2H7" />
+  ),
+  /* 「更多操作」（⋯）与菜单里的窗口/另存为：同 24 网格 1.8 线宽，保持一套视觉。 */
+  more: (
+    <>
+      <circle cx="5" cy="12" r="0.9" />
+      <circle cx="12" cy="12" r="0.9" />
+      <circle cx="19" cy="12" r="0.9" />
+    </>
+  ),
+  window: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <line x1="3.5" y1="9" x2="20.5" y2="9" />
+    </>
+  ),
+  save: (
+    <>
+      <line x1="12" y1="3.5" x2="12" y2="14.5" />
+      <polyline points="7.5 10.5 12 15 16.5 10.5" />
+      <polyline points="4 15.5 4 19.5 20 19.5 20 15.5" />
+    </>
   ),
 };
 

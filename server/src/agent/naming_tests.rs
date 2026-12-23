@@ -97,3 +97,39 @@ fn area_is_none_when_nothing_matches() {
     assert!(area_from_paths(&[]).is_none());
 }
 
+async fn test_pool() -> sqlx::SqlitePool {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    pool
+}
+
+#[tokio::test]
+async fn 用户手工改过的名字_自动命名不得覆盖() {
+    let pool = test_pool().await;
+    let s = crate::db::repos::create_session(&pool, "新任务", "").await.unwrap();
+    let sid = &s.id;
+    crate::db::repos::update_session(&pool, sid, Some("我的专属任务名"), None)
+        .await
+        .unwrap();
+    crate::db::repos::mark_title_manual(&pool, sid).await.unwrap();
+    apply(&pool, sid, "聊聊 Cubase 安装目录").await;
+    let after = crate::db::repos::get_session(&pool, sid).await.unwrap().unwrap();
+    assert_eq!(after.title, "我的专属任务名", "用户手工改过的名字不得被自动命名覆盖");
+    assert_eq!(after.title_manual, 1);
+}
+
+#[tokio::test]
+async fn 未上锁的占位名仍允许自动命名() {
+    let pool = test_pool().await;
+    let s = crate::db::repos::create_session(&pool, "新任务", "").await.unwrap();
+    let sid = &s.id;
+    apply(&pool, sid, "聊聊 Cubase 安装目录").await;
+    let after = crate::db::repos::get_session(&pool, sid).await.unwrap().unwrap();
+    assert_eq!(after.title, "聊聊 Cubase 安装目录", "占位名应允许自动命名");
+    assert_eq!(after.title_manual, 0);
+}
+

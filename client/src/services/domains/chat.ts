@@ -6,6 +6,7 @@ import type { Message } from '../contracts';
 export interface AttachmentPayload {
   name: string;
   data_url: string;
+  label?: string;
 }
 
 export const chatApi = {
@@ -20,8 +21,17 @@ export const chatApi = {
       EP.chat.cancel(sessionId),
     ),
 
-  interject: (sessionId: string, text: string, mode: 'append' | 'interrupt' = 'append') =>
-    http.post<{ ok: boolean; queued: number; running?: boolean }>(EP.chat.interject(sessionId), { text, mode }),
+  /** 运行中插话：text + 可选附件（与 send 同一 payload 形状）；轮边界由任务注入。 */
+  interject: (
+    sessionId: string,
+    text: string,
+    mode: 'append' | 'interrupt' = 'append',
+    attachments?: AttachmentPayload[],
+  ) =>
+    http.post<{ ok: boolean; queued: number; running?: boolean }>(
+      EP.chat.interject(sessionId),
+      attachments && attachments.length > 0 ? { text, mode, attachments } : { text, mode },
+    ),
 
   confirm: (
     sessionId: string,

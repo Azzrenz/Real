@@ -26,7 +26,10 @@ pub mod design_lint;
 pub mod project_state;
 pub mod computer;
 pub mod todo;
+pub mod evaluate;
 pub mod experience;
+pub mod recall_experience;
+pub mod search_history;
 
 use crate::mcp::registry::BuiltinTool;
 use std::sync::Arc;
@@ -55,6 +58,12 @@ pub fn builtins() -> Vec<Arc<dyn BuiltinTool>> {
         Arc::new(todo::TodoTool),
         // 经验库（硬规则命中才旁白注入，不常驻上下文）
         Arc::new(experience::ExperienceTool),
+        // 本地经验召回（模型主动判断何时查，不常驻上下文）
+        Arc::new(recall_experience::RecallExperienceTool),
+        // 旧回合原文包检索（摘要常驻、原文按需）
+        Arc::new(search_history::SearchHistoryTool),
+        // 评价体系判据与证据覆盖（对标手册 / 经验 / 工作流）；只读、零生成
+        Arc::new(evaluate::EvaluateTool),
     ];
     // ── 裁剪出工具面（实现保留，恢复即加回；加回须同步话术与契约测试）──
     for d in crate::domains::registered() {

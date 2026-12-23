@@ -12,6 +12,12 @@ const RENDER_WINDOW = 60;
 //     内容在视口里自己向下铺，读者视线不被打扰（不再每帧把整屏往上顶）。
 //  2) **折叠只收上方、不滚动**：内容变矮（推理收起 / 收尾折叠）一律不改 scrollTop——
 //     折痕标题留在原位，下面的内容被「吸」上去填满空位；绝不把上方内容往下推。
+//     预留高度按「稳定位置 + 视口高」封顶（≤ 旧总高）：只补防 scrollTop 被夹紧真正需要
+//     的量；折叠点在视口外（用户上滚回看）时不补，免得内容底下躺一大片隐形空白。
+//  2b) **回放窗口内的收缩不预留**：切会话/首载的重放会把展开态思考窗、live 轮换成收起的
+//     归档态 —— 用户没见过展开态，谈不上保折痕；此时按旧总高预留 + 贴底钉住会让视口
+//     整屏悬在补白里（内容全在屏幕上方），就是「切回运行中任务一片空白」的根因。
+//     重放窗口内收缩一律让贴底分支直接落到真实底部。
 //  3) **尾边一过安全线就缓慢跟随**：内容底边越过视口底部上方安全线（底部 64px 内边距之前）
 //     约 12px 就缓入缓出上滚同一距离（短距离 0.16s 起、长距离最多 1.15s），不攒到 2/3 屏——
 //     否则运行中/思考折叠后新回答会在输入框上方的缓冲带里被裁掉一大截，看起来"没自动滚"。
@@ -258,9 +264,20 @@ export function useChatScroll<TItem>({
     const shrank = prev >= 0 && natural < prev - 0.5;
     lastNaturalRef.current = natural;
     // ── 2) 折叠：把总高度地板抬到折叠前，靠底部留白顶住 scrollHeight（scrollTop 不被夹紧）──
-    // 仅运行中/收尾折叠动画期间保留；收尾归位后用户手动收起过程不再撑空白。
-    if (shrank && prev >= 0 && !roundEndedRef.current && !hardSnapRef.current) {
-      heightFloorRef.current = Math.max(heightFloorRef.current, prev + padOld);
+    // 仅运行中/收尾折叠动画期间、且用户亲眼见过展开态时保留；收尾归位后用户手动收起
+    // 过程不再撑空白。
+    // 切会话/首载的回放窗口（snapRef）里发生的收缩是重放产物：重放把展开态的思考窗、
+    // live 轮换成收起的归档轮 —— 用户没见过展开态，谈不上「保折痕」。此时若仍按旧总高
+    // 预留，snap 的贴底分支会把 scrollTop 钉在旧总高的最大值上，视口整屏悬在留白里
+    // （内容全在屏幕上方）—— 这正是「切回运行中任务就是一大片空白」的根因。
+    if (shrank && prev >= 0 && !roundEndedRef.current && !hardSnapRef.current && !snapRef.current) {
+      // 预留只补「防 scrollTop 被夹紧」真正需要的量：稳定位置 + 视口高（≤ 旧总高）。
+      // 用户上滚回看时折叠点在视口外，本就不需要补满整个旧总高，否则多出的补白
+      // 会一直躺在内容底下，之后往下滚就撞见一大片空白。
+      const floorWant = lastTopRef.current >= 0
+        ? Math.min(prev + padOld, lastTopRef.current + H)
+        : prev + padOld;
+      heightFloorRef.current = Math.max(heightFloorRef.current, floorWant);
     }
     // ── 3) 尾部留白 = max(发送锚点需要, 折叠预留地板) − 自然高度 ──
     const A = anchorRef.current;
@@ -288,6 +305,17 @@ export function useChatScroll<TItem>({
       }
       if (performance.now() >= snapUntilRef.current) {
         snapRef.current = false; // 载入期结束：后续增长走下面的翻页规则
+        // 过期这一帧仍属于「贴底期」：先按当前实际高度贴一次底 —— 这一帧的内容增长
+        // 已经写进 lastNaturalRef，若直接 return，下一帧 grew=false 就再也不会跟随，
+        // 表现为「重启/切回来后最后一条回复长出来了，但视图停在上面没滚到」。
+        // 同时也不能在过期帧走 shrank 分支按旧位置预留（旧高度是 snap 期的，会撑空白）。
+        if (stickRef.current) {
+          const max = Math.max(0, el.scrollHeight - H);
+          if (Math.abs(el.scrollTop - max) > 0.5) el.scrollTop = max;
+          lastSetRef.current = el.scrollTop;
+          lastTopRef.current = el.scrollTop;
+        }
+        return;
       } else {
         if (stickRef.current) {
           const max = Math.max(0, el.scrollHeight - H);

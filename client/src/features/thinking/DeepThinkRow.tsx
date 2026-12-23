@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../shared/ui/icons';
 import { useChatStore } from '../chat/store/chatStore';
 import { useSessionStore } from '../sessions/store/sessionStore';
@@ -19,11 +19,8 @@ export const DeepThinkRow = memo(function DeepThinkRow({ row }: { row: ThinkRow 
   const t = useT();
   const active = row.status === 'thinking';
   const bodyText = row.body ?? '';
-  const [open, setOpen] = useState(active);
-
-  useEffect(() => {
-    setOpen(active);
-  }, [active]);
+  // 推理进行中**默认收起**：不自动展开，用户想看时自己点开（「需要看的时候再打开」）。
+  const [open, setOpen] = useState(false);
 
   // 收起的那一帧（推理结束自动收起，或用户点标题收起）同步知会滚动层（useChatScroll 监听）：
   // 思考窗口收掉的高度若不用补白顶住，浏览器会随即把 scrollTop 夹到新的最大值 —— 屏幕上已有的

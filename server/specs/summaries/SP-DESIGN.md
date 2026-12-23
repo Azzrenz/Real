@@ -1,1 +1,1 @@
-UI/排版/布局任务：先调 design_critique 取完整 rubric，动 UI 前查设计记忆，改完跑 design_lint 清零 blocking，定稿/被否时把判决写回设计记忆外核。
+UI/排版/布局任务：先量后改——ui_measure → ui_baseline → 改 → ui_diff → ui_audit 清零 error，以数值交付（没连 MCP 走 node D:\UIFoundry\bin\uifoundry.mjs）；再调 design_critique 取 rubric 自评，查设计记忆，design_lint 清零 blocking，定稿/被否时把判决写回设计记忆外核。

@@ -374,21 +374,6 @@ mod tests {
         assert!(!is_known_model("nonexistent-xyz"));
     }
 
-    #[test]
-    fn cheap_model_comes_from_archive_not_hardcode() {
-        // 声明了 cheap_model 且该厂商有 Key → 用它的廉价型号
-        let with_glm_key = |id: &str| id == "glm";
-        assert_eq!(
-            cheap_model_of(with_glm_key, "deepseek-flash").as_deref(),
-            Some("glm-5.3-flash")
-        );
-        // 没 Key → 不挑（回落主模型）
-        let no_keys = |_: &str| false;
-        assert_eq!(cheap_model_of(no_keys, "deepseek-flash"), None);
-        // 主模型就是那家 → 不重复挑自己
-        assert_eq!(cheap_model_of(with_glm_key, "glm-5.3-flash"), None);
-    }
-
     /// `is_known_base_url` 是**枚举式**白名单，与 `host_mismatch` 的**排除式**判定形成对照。
     /// 这个对照就是原审计漏洞的回归闸门：攻击者域名能过 `host_mismatch`
     /// （它只挡「指向别家官方 host」），但**必须**被 `is_known_base_url` 拒掉。

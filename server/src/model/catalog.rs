@@ -78,6 +78,8 @@ pub struct ProviderSpec {
     pub thinking: ThinkingStyle,
     /// 该厂商的廉价模型（短输出辅助任务路由用；缺省回落主模型）
     #[serde(default)]
+    /// 档案兼容字段（providers/*.json 里旧的 cheap_model）；云端都是主模型，不再按它路由。
+    #[allow(dead_code)]
     pub cheap_model: Option<String>,
     /// 该厂商的凭据是否供 `web_search` 工具使用。
     #[serde(default)]
@@ -525,23 +527,6 @@ pub fn is_known_base_url(url: &str) -> bool {
     known_base_urls()
         .iter()
         .any(|b| normalize_base_url(b) == want)
-}
-
-/// 廉价模型（短输出辅助任务用）：从档案里挑一个"声明了 cheap_model"的厂商。
-pub fn cheap_model_of(has_key: impl Fn(&str) -> bool, main: &str) -> Option<String> {
-    let c = load_catalog();
-    for p in &c.providers {
-        if p.models.iter().any(|s| s.id == main) {
-            continue;
-        }
-        if let Some(cm) = &p.cheap_model {
-            // 该厂商必须有可用凭据才算"能挑"
-            if has_key(&p.id) {
-                return Some(cm.clone());
-            }
-        }
-    }
-    None
 }
 
 /// 提供 web_search 工具能力的厂商 id（档案声明 `provides_web_search`）。

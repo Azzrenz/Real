@@ -52,6 +52,6 @@ pub fn is_parallel_readonly(name: &str) -> bool {
         name,
         // 设计评审/规范检查：只读文件、只出结论，不落盘（project_state 会写状态，不在内）
         "read" | "list" | "search" | "proc_status" | "web_fetch" | "web_search"
-            | "design_memory_search" | "design_critique" | "design_lint"
+            | "design_memory_search" | "design_critique" | "design_lint" | "evaluate"
     )
 }

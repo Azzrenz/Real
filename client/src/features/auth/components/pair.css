@@ -35,8 +35,8 @@
   margin-bottom: var(--sp-1);
 }
 .pair-flame {
-  color: var(--real-bright);
-  filter: drop-shadow(0 0 10px var(--real-soft));
+  color: var(--water-bright);
+  filter: drop-shadow(0 0 10px var(--water-soft));
 }
 .pair-name {
   font-family: var(--font-display);

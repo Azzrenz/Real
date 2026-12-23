@@ -268,20 +268,20 @@ export const enChat: Record<string, string> = {
   '关闭页签': 'Close tab',
   '关闭其他页签': 'Close other tabs',
   '复制失败': 'Copy failed',
-  // ── Voice input (mic button / Ctrl+D / 小易 wake word) ──────────────────
+  // ── Voice input (mic button / Ctrl+D / 星星月亮 wake word) ──────────────
   '语音': 'Voice',
   '语音输入': 'Voice input',
   '停止语音': 'Stop voice',
   '停止语音（Ctrl+D）': 'Stop voice (Ctrl+D)',
-  '语音输入（Ctrl+D）：说「小易 + 要做的事」直接发送，不带口令只填入输入框':
-    'Voice input (Ctrl+D): say “小易 + task” to send, or just speak to fill the box',
+  '语音输入（Ctrl+D）：说「星星月亮 + 要做的事」直接发送，不带口令只填入输入框':
+    'Voice input (Ctrl+D): say “Xingxing Yueliang + task” to send, or just speak to fill the box',
   '聆听中…': 'Listening…',
   '识别中…': 'Transcribing…',
-  '正在听…说「小易 + 要做的事」直接发送；不带口令只填入输入框':
-    'Listening… say “小易 + task” to send, or just speak to fill the box',
+  '正在听…说「星星月亮 + 要做的事」直接发送；不带口令只填入输入框':
+    'Listening… say “Xingxing Yueliang + task” to send, or just speak to fill the box',
   '正在识别这句话…': 'Transcribing…',
   '正在聆听… 点一下或 Ctrl+D 停止并识别': 'Listening… click or press Ctrl+D to stop and transcribe',
-  '我在，说吧：「小易 + 要做的事」': 'I am here — say “小易 + task”',
+  '我在，说吧：「星星月亮 + 要做的事」': 'I am here — say “Xingxing Yueliang + task”',
 
   // ── Transport ────────────────────────────────────────────────────────────
   '请求超时（{s}s）——后端可能正在重启，请稍候，将自动重试':

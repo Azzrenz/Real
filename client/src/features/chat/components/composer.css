@@ -134,6 +134,31 @@
   background: var(--warn);
   animation: danger-dot-pulse 1.8s ease-in-out infinite;
 }
+.chat-input-foot .wake-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.chat-input-foot .wake-toggle:hover { background: var(--hover-soft); color: var(--text); }
+.chat-input-foot .wake-toggle-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--faint);
+  transition: background var(--t-fast);
+}
+.chat-input-foot .wake-toggle.on { color: var(--real); }
+.chat-input-foot .wake-toggle.on .wake-toggle-dot {
+  background: var(--real);
+  animation: danger-dot-pulse 1.8s ease-in-out infinite;
+}
 .chat-input-foot .composer-send:disabled { color: var(--text-3, var(--faint)); opacity: 0.5; cursor: default; }
 .chat-input-foot .composer-send.running { color: var(--real); }
 .chat-input-foot .composer-send.running:hover { background: var(--hover-soft); color: var(--text); }
@@ -326,7 +351,7 @@
 .ctx-pop-x:hover { color: var(--text); background: var(--panel-2); }
 .ctx-pop-tip { margin-top: 7px; font-size: var(--fs-micro); line-height: 1.55; color: var(--text-2); }
 
-/* ── 语音输入：话筒按钮（聆听中换成声纹小球动画；Ctrl+D 开关；「小易 + 内容」直接发送） ── */
+/* ── 语音输入：话筒按钮（聆听中换成声纹小球动画；Ctrl+D 开关；「星星月亮 + 内容」直接发送） ── */
 .chat-input-foot .voice-btn {
   display: inline-flex;
   align-items: center;

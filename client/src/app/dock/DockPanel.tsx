@@ -4,7 +4,7 @@ import { FilePreview } from '../FilePreview';
 import { Icon } from '../../shared/ui/icons';
 import type { IconName } from '../../shared/ui/icons';
 import { CopyButton } from '../../shared/ui/CopyButton';
-import { useFileMenu } from '../../shared/ui/FileContextMenu';
+import { useFileActionsMenu } from '../../shared/ui/FileActionsMenu';
 import { openPathExternal, revealInFolder } from '../../shared/lib/openExternal';
 import { fmtDuration, fmtTime } from '../../shared/lib/format';
 import { useT } from '../../shared/i18n';
@@ -69,8 +69,9 @@ export function DockPanel() {
   const closeFile = useDockPanel((s) => s.closeFile);
   const openWeb = useDockPanel((s) => s.openWeb);
 
-  // 文件页签右键：在默认应用/浏览器打开、打开所在文件夹、复制路径、关闭（其他）页签。
-  const { fileMenu, openFileMenu } = useFileMenu();
+  // 文件页签右键 / 「⋯」按钮 / 预览右键：同一份 WorkBuddy 对齐的文件操作菜单
+  // （独立窗口、默认应用、另存为、查找、缩放、复制 Markdown……）。
+  const { actionsMenu, openFileActions } = useFileActionsMenu();
   const closeOtherFiles = (keep: string) => {
     useDockPanel.setState({ files: [keep], path: keep, open: true });
   };
@@ -318,7 +319,8 @@ export function DockPanel() {
                     key={f}
                     className={`dock-file-tab${f === path ? ' on' : ''}`}
                     onContextMenu={(e) =>
-                      openFileMenu(e, f, {
+                      openFileActions(e, f, {
+                        chat: true,
                         onClose: () => closeFile(f),
                         ...(files.length > 1 ? { onCloseOthers: () => closeOtherFiles(f) } : {}),
                       })
@@ -371,6 +373,16 @@ export function DockPanel() {
                   <Icon name="compose" size={13} />
                 </button>
                 {path && <CopyButton text={path} className="dock-act" title={t('复制路径')} />}
+                <button
+                  type="button"
+                  className="dock-act"
+                  disabled={!path}
+                  onClick={(e) => { if (path) openFileActions(e, path, { chat: true }); }}
+                  title={t('更多操作')}
+                  aria-label={t('更多操作')}
+                >
+                  <Icon name="more" size={13} />
+                </button>
               </span>
             </div>
           )}
@@ -388,7 +400,7 @@ export function DockPanel() {
               <WebBrowser suggestions={webSuggestions} />
             </Suspense>
           ) : path ? (
-            <FilePreview path={path} onOpenPath={openResult} />
+            <FilePreview path={path} onOpenPath={openResult} chat />
           ) : (
             <Suspense fallback={<p className="dock-msg">{t('加载中…')}</p>}>
               {tab === 'artifacts' && (
@@ -400,7 +412,7 @@ export function DockPanel() {
           )}
         </main>
       </div>
-      {fileMenu}
+      {actionsMenu}
     </aside>
   );
 }

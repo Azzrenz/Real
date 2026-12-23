@@ -31,6 +31,10 @@ interface SettingsState {
   thinkingEffort: string;
   /** 按模型的思考强度覆盖（模型菜单里每个模型自己的那一档）：模型 id → low/high/max/none */
   modelEfforts: Record<string, string>;
+  /** 本地辅助（Engram 静态知识表 / 经验检索）总开关 */
+  auxLocal: boolean;
+  /** 本地辅助·语义命中（bge-m3 语义向量）开关 */
+  auxSemantic: boolean;
   /** 电脑操作（CUA）总开关 */
   computerUse: boolean;
   /** 电脑操作模式：background=后台语义默认（不碰鼠标）；drive=接管（坐标 + 模拟键鼠） */
@@ -95,6 +99,12 @@ interface SettingsState {
   setComputerUseMode: (m: 'background' | 'drive') => Promise<void>;
   setAgentMode: (m: 'strict' | 'tools' | 'freehand') => Promise<void>;
   setRealGuardInterval: (v: 'off' | '6h' | '12h' | '24h' | '10rounds' | 'stage') => Promise<void>;
+  /** 本地辅助（辅助模型）总开关 */
+  setAuxLocal: (on: boolean) => Promise<void>;
+  /** 本地辅助·语义命中（bge-m3）开关 */
+  setAuxSemantic: (on: boolean) => Promise<void>;
+  /** 拉起 bge-m3 语义检索服务并刷新状态 */
+  startEmbedding: () => Promise<void>;
 }
 
 function tuningPatch(s: SettingsState, u: SettingsUpdate) {
@@ -163,6 +173,8 @@ export const useSettings = create<SettingsState>()(
       // any divergence here writes the wrong value into the DB the moment settings are saved.
       thinkingEffort: 'low',
       modelEfforts: {},
+      auxLocal: true,
+      auxSemantic: true,
       computerUse: true,
       computerUseMode: 'background',
       agentMode: 'strict',
@@ -214,6 +226,34 @@ export const useSettings = create<SettingsState>()(
         set({ realGuardInterval: v });
         try { await settingsApi.put({ real_guard_interval: v }); } catch { /* 同上 */ }
       },
+      setAuxLocal: async (on) => {
+        set({ auxLocal: on });
+        try {
+          const s = await settingsApi.put({ aux_local: on });
+          set({ backend: s, auxLocal: s.aux_local !== false });
+        } catch (e) {
+          set({ auxLocal: !on });
+          useToastStore.getState().show(t('保存失败：{err}', { err: (e as Error).message }), 'error');
+        }
+      },
+      setAuxSemantic: async (on) => {
+        set({ auxSemantic: on });
+        try {
+          const s = await settingsApi.put({ aux_semantic: on });
+          set({ backend: s, auxSemantic: s.aux_semantic !== false });
+        } catch (e) {
+          set({ auxSemantic: !on });
+          useToastStore.getState().show(t('保存失败：{err}', { err: (e as Error).message }), 'error');
+        }
+      },
+      startEmbedding: async () => {
+        try {
+          await settingsApi.startEmbedding();
+          await get().loadFromBackend();
+        } catch (e) {
+          useToastStore.getState().show(t('启动失败：{err}', { err: (e as Error).message }), 'error');
+        }
+      },
       patch: (p) => set(p),
 
       loadFromBackend: async () => {
@@ -229,6 +269,8 @@ export const useSettings = create<SettingsState>()(
             providers: s.providers || [],
             providerHasKey: (s.provider_has_key || {}) as Record<string, boolean>,
             modelEfforts: s.model_efforts || {},
+            auxLocal: s.aux_local !== false,
+            auxSemantic: s.aux_semantic !== false,
             computerUse: s.computer_use !== false,
             computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
             agentMode: (s.agent_mode as 'strict' | 'tools' | 'freehand') || 'strict',
@@ -281,6 +323,8 @@ export const useSettings = create<SettingsState>()(
             thinkingMode: s.thinking_mode || 'auto',
             thinkingEffort: s.thinking_effort || 'low',
             modelEfforts: s.model_efforts || {},
+            auxLocal: s.aux_local !== false,
+            auxSemantic: s.aux_semantic !== false,
             computerUse: s.computer_use !== false,
             computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
             agentMode: (s.agent_mode as 'strict' | 'tools' | 'freehand') || 'strict',
@@ -344,6 +388,8 @@ export const useSettings = create<SettingsState>()(
             providers: s.providers || [],
             providerHasKey: (s.provider_has_key || {}) as Record<string, boolean>,
             modelEfforts: s.model_efforts || {},
+            auxLocal: s.aux_local !== false,
+            auxSemantic: s.aux_semantic !== false,
             computerUse: s.computer_use !== false,
             computerUseMode: s.computer_use_mode === 'drive' ? 'drive' : 'background',
             agentMode: (s.agent_mode as 'strict' | 'tools' | 'freehand') || 'strict',

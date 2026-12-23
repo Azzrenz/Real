@@ -730,7 +730,13 @@ impl Registry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|t| self.agent_mode.load(Ordering::SeqCst) != 2 || t.name == "run")
+            .filter(|t| {
+                // freehand 只暴露 run；经验召回工具 recall_experience 例外放行
+                // （2026-12-18：freehand 下模型看不到它 → 全库零调用）
+                self.agent_mode.load(Ordering::SeqCst) != 2
+                    || t.name == "run"
+                    || t.name == "recall_experience"
+            })
             .map(|t| {
                 let mut schema = t.input_schema.clone();
                 // 给每个原子工具注入可选 reason 字段——让模型输出
@@ -1031,7 +1037,12 @@ impl Registry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|t| self.agent_mode.load(Ordering::SeqCst) != 2 || t.name == "run")
+            // 与 tools() 同一可见性谓词（启动日志 tools=[…] 必须报真实暴露面）
+            .filter(|t| {
+                self.agent_mode.load(Ordering::SeqCst) != 2
+                    || t.name == "run"
+                    || t.name == "recall_experience"
+            })
             .map(|t| t.name.clone())
             .collect()
     }

@@ -1,10 +1,13 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { handleProseClick, renderMarkdown } from '../shared/lib/markdown';
 import { revealInFolder } from '../shared/lib/openExternal';
 import { Icon } from '../shared/ui/icons';
-import { t } from '../shared/i18n';
+import { t, useT } from '../shared/i18n';
 import { useSettings } from '../features/settings/store/settingsStore';
+import { usePreviewView } from '../shared/ui/previewView';
+import { useFileActionsMenu } from '../shared/ui/FileActionsMenu';
 import './file-preview.css';
 
 const MonacoEditor = lazy(() => import('@monaco-editor/react'));
@@ -38,7 +41,8 @@ function extOf(path: string): string {
   return path.split('.').pop()?.toLowerCase() ?? '';
 }
 
-function kindOf(path: string): Kind {
+/** 供菜单与独立窗口判断文件类别（「⋯」菜单按它显隐条目）。 */
+export function kindOf(path: string): Kind {
   const ext = path.split('.').pop()?.toLowerCase() ?? '';
   if (ext === 'md' || ext === 'markdown') return 'markdown';
   if (ext === 'html' || ext === 'htm') return 'html';
@@ -131,17 +135,43 @@ function MonacoView({ path, source }: { path: string; source: string }) {
 export function FilePreview({
   path,
   onOpenPath,
+  chat,
 }: {
   path: string;
 
   onOpenPath?: (path: string) => void;
+  /** 结果区场景：右键菜单带「添加到对话」；独立预览窗口没有输入框，不传。 */
+  chat?: boolean;
 }) {
   const kind = kindOf(path);
   const [text, setText] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(false);
+  const [enlarged, setEnlarged] = useState(false);
   const blobRef = useRef<string | null>(null);
+  // 「⋯」菜单 / 右键 + 预览视图状态（缩放、查找）
+  const { actionsMenu, openFileActions } = useFileActionsMenu();
+  const zoom = usePreviewView((s) => s.zoom);
+  const findOpen = usePreviewView((s) => s.findOpen);
+  const setMeta = usePreviewView((s) => s.setMeta);
+  const mdRef = useRef<HTMLDivElement | null>(null);
+
+  // 预览视图是全局单份：换文件即重置（缩放回 100%、查找条关闭），旧文件的状态不跟过来。
+  useEffect(() => {
+    setMeta(kind, null);
+    return () => setMeta(null, null);
+  }, [kind, setMeta]);
+  // 原文到位后再补登记（「复制 Markdown」直接取这份）。
+  useEffect(() => {
+    if (kind === 'markdown') setMeta(kind, text);
+  }, [kind, text, setMeta]);
+
+  // 菜单打开查找条时把焦点交给输入框（MarkdownFind 内部 autoFocus 只在挂载时生效）。
+  useEffect(() => {
+    if (!findOpen || kind !== 'markdown') return;
+    const el = mdRef.current?.parentElement?.querySelector<HTMLInputElement>('.fp-find input');
+    el?.focus();
+  }, [findOpen, kind]);
 
   useEffect(() => {
     let alive = true;
@@ -200,7 +230,14 @@ export function FilePreview({
   const name = path.split(/[\\/]/).pop() ?? path;
 
   return (
-    <div className="fp-root">
+    <div
+      className="fp-root"
+      onContextMenu={(e) => {
+        // 右键直接给 WorkBuddy 对齐的文件操作菜单（独立窗口同样可用）。
+        e.preventDefault();
+        openFileActions(e, path, chat ? { chat: true } : undefined);
+      }}
+    >
 
       <div className="fp-body">
         {err ? (
@@ -217,16 +254,16 @@ export function FilePreview({
             kind === 'image' ? (
 
               <>
-                <button type="button" className="fp-img-btn" onClick={() => setZoom(true)}>
+                <button type="button" className="fp-img-btn" onClick={() => setEnlarged(true)}>
                   <img className="fp-img" src={url} alt={name} />
                 </button>
-                {zoom && (
+                {enlarged && (
                   <div
                     className="fp-zoom"
                     role="dialog"
                     aria-modal="true"
                     aria-label={name}
-                    onClick={() => setZoom(false)}
+                    onClick={() => setEnlarged(false)}
                   >
                     <img className="fp-zoom-img" src={url} alt={name} />
                   </div>
@@ -252,17 +289,155 @@ export function FilePreview({
         ) : text === null ? (
           <p className="fp-msg">{t('加载中…')}</p>
         ) : kind === 'markdown' ? (
-
-          <div
-            className="prose fp-md"
-            onClick={(e) => handleProseClick(e, { onOpenPath })}
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }}
-          />
+          <>
+            {findOpen && <MarkdownFind rootRef={mdRef} />}
+            {/* CSS zoom 是标准属性（Chromium/WebView2 稳定支持）：整容器等比缩放，
+                markdown 字号与图片一起变，不用逐级换算 rem/em。 */}
+            <div
+              ref={mdRef}
+              className="prose fp-md"
+              style={{ zoom: zoom / 100 }}
+              onClick={(e) => handleProseClick(e, { onOpenPath })}
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }}
+            />
+          </>
         ) : (
 
           <MonacoView path={path} source={text} />
         )}
       </div>
+      {actionsMenu}
+    </div>
+  );
+}
+
+/* ---------- 查找页面内容（WorkBuddy 对齐）：仅 Markdown 预览 ---------- */
+
+type HighlightCtor = new (...ranges: Range[]) => unknown;
+type CSSWithHighlights = { highlights?: Map<string, unknown> };
+
+/** 收集元素下所有含非空文本的节点。 */
+function textNodesUnder(root: Element): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const out: Text[] = [];
+  let n = walker.nextNode();
+  while (n) {
+    const node = n as Text;
+    if (node.nodeValue && node.nodeValue.trim()) out.push(node);
+    n = walker.nextNode();
+  }
+  return out;
+}
+
+function MarkdownFind({ rootRef }: { rootRef: RefObject<HTMLDivElement | null> }) {
+  const t = useT();
+  const [query, setQuery] = useState('');
+  const [total, setTotal] = useState(0);
+  const [idx, setIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const rangesRef = useRef<Range[]>([]);
+  const timerRef = useRef(0);
+
+  const clearHighlights = useCallback(() => {
+    const css = CSS as unknown as CSSWithHighlights;
+    css.highlights?.delete('fp-find-hit');
+    css.highlights?.delete('fp-find-cur');
+    rangesRef.current = [];
+    setTotal(0);
+    setIdx(0);
+  }, []);
+
+  // 卸载时清掉高亮，别把上一份文件的痕迹留给下一个预览。
+  useEffect(() => clearHighlights, [clearHighlights]);
+
+  const showAt = useCallback((i: number) => {
+    const ranges = rangesRef.current;
+    if (ranges.length === 0) return;
+    const cur = ((i % ranges.length) + ranges.length) % ranges.length;
+    setIdx(cur);
+    const css = CSS as unknown as CSSWithHighlights;
+    const H = (window as unknown as { Highlight?: HighlightCtor }).Highlight;
+    if (!css.highlights || !H) return;
+    css.highlights.set('fp-find-hit', new H(...ranges));
+    css.highlights.set('fp-find-cur', new H(ranges[cur]));
+    const el = ranges[cur].startContainer.parentElement;
+    el?.scrollIntoView({ block: 'center' });
+  }, []);
+
+  // 防抖重建匹配：渲染好的 markdown DOM 稳定（React 不会因无关重渲染重铺 innerHTML），
+  // 直接在 DOM 文本节点上建 Range，配 CSS Custom Highlight API 做无侵入高亮。
+  useEffect(() => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      const root = rootRef.current;
+      const q = query.trim();
+      clearHighlights();
+      if (!root || !q) return;
+      const lower = q.toLowerCase();
+      const ranges: Range[] = [];
+      for (const node of textNodesUnder(root)) {
+        const text = node.nodeValue ?? '';
+        const hay = text.toLowerCase();
+        let from = hay.indexOf(lower);
+        while (from >= 0) {
+          const r = document.createRange();
+          r.setStart(node, from);
+          r.setEnd(node, from + q.length);
+          ranges.push(r);
+          from = hay.indexOf(lower, from + q.length);
+        }
+      }
+      if (ranges.length === 0) return;
+      rangesRef.current = ranges;
+      setTotal(ranges.length);
+      showAt(0);
+    }, 140);
+    return () => window.clearTimeout(timerRef.current);
+  }, [query, rootRef, clearHighlights, showAt]);
+
+  const step = (d: number) => showAt(idx + d);
+
+  return (
+    <div
+      className="fp-find"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          usePreviewView.getState().setFindOpen(false);
+        }
+      }}
+    >
+      <input
+        ref={inputRef}
+        type="text"
+        value={query}
+        placeholder={t('查找…')}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            step(e.shiftKey ? -1 : 1);
+          }
+        }}
+      />
+      <span className="fp-find-count">
+        {query.trim() ? (total > 0 ? t('{i} / {n}', { i: idx + 1, n: total }) : t('无匹配')) : ''}
+      </span>
+      <button type="button" className="fp-find-btn" onClick={() => step(-1)} title={t('上一个')} aria-label={t('上一个')}>
+        <Icon name="chevron" size={13} className="fp-find-up" />
+      </button>
+      <button type="button" className="fp-find-btn" onClick={() => step(1)} title={t('下一个')} aria-label={t('下一个')}>
+        <Icon name="chevron" size={13} className="fp-find-down" />
+      </button>
+      <button
+        type="button"
+        className="fp-find-btn"
+        onClick={() => usePreviewView.getState().setFindOpen(false)}
+        title={t('关闭查找')}
+        aria-label={t('关闭查找')}
+      >
+        <Icon name="x" size={13} />
+      </button>
     </div>
   );
 }

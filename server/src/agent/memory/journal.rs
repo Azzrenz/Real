@@ -247,11 +247,19 @@ pub fn longterm_path(workspace: &str, kind: &str) -> PathBuf {
     longterm_dir(workspace).join(format!("{kind}.md"))
 }
 
-/// 长期知识**现状块**（注入用，每任务一次）。
+/// 长期知识**现状块**（注入用，每任务一次）：优先文件化 `facts/` + `memory.md` 索引；没有事实时回退旧三类 md。
 pub fn longterm_block(workspace: &str, cap_chars: usize) -> String {
     if workspace.trim().is_empty() {
         return String::new();
     }
+    let fact_block = crate::agent::memory::facts::longterm_block(workspace, cap_chars);
+    if !fact_block.is_empty() {
+        return fact_block;
+    }
+    legacy_longterm_block(workspace, cap_chars)
+}
+
+fn legacy_longterm_block(workspace: &str, cap_chars: usize) -> String {
     let per = (cap_chars / LONGTERM_KINDS.len().max(1)).max(200);
     let mut parts: Vec<String> = Vec::new();
     for (kind, _, _) in LONGTERM_KINDS {
@@ -367,6 +375,8 @@ pub fn build_journal_prompt(workspace: &str, task_key: &str, include_longterm: b
         let _ = std::fs::create_dir_all(tdir.join(sub));
     }
     seed_longterm_from_legacy(&ws);
+    // 文件化长期记忆：首次访问把旧三类 md 拆成 facts/ + 自动重建 memory.md 索引
+    crate::agent::memory::facts::ensure_store(&ws);
 
     let mut s = String::from("\n\n【工作日志与长期记忆】（像人一样留痕：干完记一笔，回头能查）\n");
     s.push_str(&format!(
@@ -445,30 +455,30 @@ pub fn build_journal_prompt(workspace: &str, task_key: &str, include_longterm: b
     }
 
     if include_longterm {
-        s.push_str("- 跨任务长期知识 `longterm/`（**只增不删**；任务目录被删也动不到它）：\n");
+        s.push_str("- 跨任务长期知识 `longterm/`（**文件化**：`memory.md` 索引 + `facts/<id>.md` 一条事实一个文件）：\n");
+        let facts = crate::agent::memory::facts::list_facts(&ws);
+        s.push_str(&format!(
+            "  · 索引 {}（自动重建；摘要已列出，细节按需 read 对应 facts 文件）\n",
+            crate::agent::memory::facts::index_path(&ws).display()
+        ));
         for (kind, judge, _) in LONGTERM_KINDS {
-            let p = longterm_path(&ws, kind);
-            let body = match read_text(&p) {
-                Some(t) => {
-                    let n = t.chars().count();
-                    let flag = if n > LONGTERM_MAX_CHARS {
-                        "  ★ 已超上限：先压缩再写"
-                    } else {
-                        ""
-                    };
-                    format!("（{n} / {LONGTERM_MAX_CHARS} 字符）{flag}")
-                }
-                None => "（空）".to_string(),
+            let items: Vec<_> = facts.iter().filter(|f| f.kind == *kind).collect();
+            let total: usize = items.iter().map(|f| f.text.chars().count()).sum();
+            let flag = if total > LONGTERM_MAX_CHARS {
+                "  ★ 已超上限：先压缩/合并再写"
+            } else {
+                ""
             };
             s.push_str(&format!(
-                "  · {kind} {} {body}\n      判据：{judge}\n",
-                p.display()
+                "  · {kind}（{} 条 / {total} 字符）{flag} 判据：{judge}\n",
+                items.len()
             ));
         }
         s.push_str(
             "- 做完一件实事 → 往**本任务**今天的日志追加一条（时间 · 做了什么 → 产出落在哪 → 下一步）；\n  \
-             换任务也成立的结论 / 用户定的规矩 / 重要决定 → 写进 `longterm/` 里对应的那一类（**只留结论**）；\n  \
-             要回忆以前做过什么 → 直接 read 上面这些文件，**不要猜、不要问**。\n",
+             换任务也成立的结论 / 用户定的规矩 / 重要决定 → 在 `longterm/facts/` 新建 `<kind>-<短名>.md`（首行 `<!-- kind: project|rules|decisions -->`，正文一两句结论）；**不要整篇重写 memory.md**（自动重建）；\n  \
+             要合并/淘汰旧事实 → 不要直接删文件，交给 Memory 页的整理提案（批准后才生效）；\n  \
+             要回忆以前做过什么 → 先看 memory.md 索引，细节再 read 对应 facts 文件，**不要猜、不要问**。\n",
         );
     } else {
         s.push_str(

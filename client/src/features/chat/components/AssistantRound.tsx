@@ -8,6 +8,7 @@ import type { ChatNode, Round, ThinkRow } from '../store/chatStore';
 import { fmtTime, fmtDuration, prettyModel } from '../../../shared/lib/format';
 import { useT } from '../../../shared/i18n';
 import { useTextMenu } from '../../../shared/ui/TextContextMenu';
+import { useLightbox } from '../../../shared/store/lightboxStore';
 import {
   cleanNarration, cleanSoft, stripFirstPerson, shapeNarration, narrationBudget,
   hasPlanStructure, stripRedundantTail, stablePart, endAtColon, needsMarkdown,
@@ -335,6 +336,8 @@ export const AssistantRound = memo(function AssistantRound({
           }
           if (n.type === 'user_bubble') {
             const cancelledBubble = (n as { cancelled?: boolean }).cancelled === true;
+            const atts = n.attachments ?? [];
+            const imgs = atts.filter((a) => a.kind === 'image' && !!a.dataUrl);
             return (
               <div key={`ub-${n.id}`} className="flow-interjection">
                 <div
@@ -342,8 +345,39 @@ export const AssistantRound = memo(function AssistantRound({
                   title={cancelledBubble ? t('任务已停止，这条插话未被执行') : undefined}
                 >
                   {cancelledBubble && <span className="bubble-cancel-badge">{t('已取消')}</span>}
-                  <UserBubbleText text={n.text} />
+                  <UserBubbleText text={n.text} attachments={atts} />
                 </div>
+                {atts.length > 0 && (
+                  <div className="msg-attach-row">
+                    {atts.map((a) => {
+                      const zoomable = a.kind === 'image' && !!a.dataUrl;
+                      return (
+                        <span className="msg-attach-chip" key={a.id} title={a.name}>
+                          {zoomable ? (
+                            <button
+                              type="button"
+                              className="msg-attach-thumb"
+                              aria-label={t('查看大图：{name}', { name: a.name })}
+                              onClick={() =>
+                                useLightbox.getState().open(
+                                  imgs.map((x) => ({ url: x.dataUrl, name: x.name })),
+                                  Math.max(0, imgs.findIndex((x) => x.id === a.id)),
+                                )
+                              }
+                            >
+                              <img className="msg-attach-img" src={a.dataUrl} alt={a.name} />
+                            </button>
+                          ) : (
+                            <span className="msg-attach-file">
+                              <Icon name="doc" size={13} />
+                            </span>
+                          )}
+                          <span className="attach-name">{a.name}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           }
@@ -357,7 +391,7 @@ export const AssistantRound = memo(function AssistantRound({
   return (
     <div className="assistant-unit" data-seq={round.seq} data-live={live ? 'true' : undefined}>
       <div className="assistant-unit-head">
-        <Icon name="flame" size={18} className="au-flame" />
+        <Icon name="water" size={18} className="au-flame" />
         <span className="au-name">Real</span>
       </div>
       {done ? (

@@ -130,6 +130,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/todos", get(sessions::todos_get).put(sessions::todos_put))
         .route("/api/sessions/{id}/events/before", get(sessions::events_before))
         .route("/api/sessions/{id}/cancel", post(chat::cancel))
+        .route("/api/sessions/{id}/ralph", post(sessions::ralph_reset))
         .route("/api/sessions/{id}/confirm", post(chat::confirm))
         .route("/api/self-improve/events", post(self_improve::push_event))
         .route("/api/self-improve/status", post(self_improve::push_status))
@@ -144,6 +145,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/devices", get(auth::list_devices))
         .route("/api/auth/devices/{id}", delete(auth::delete_device))
         .route("/api/settings/test", post(settings::test))
+        .route("/api/settings/embedding/start", post(settings::start_embedding))
         .route("/api/memory/persona", get(memory::persona_get).put(memory::persona_put))
         .route(
             "/api/memory/preferences",
@@ -155,6 +157,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/memory/digests", get(memory::digests_get))
         .route("/api/memory/files", get(memory::files_get))
         .route("/api/memory/stats", get(memory::stats_get))
+        .route("/api/memory/consolidate", post(memory::consolidate_post))
+        .route("/api/memory/proposals", get(memory::proposals_get))
+        .route("/api/memory/proposals/{id}/approve", post(memory::proposal_approve))
+        .route("/api/memory/proposals/{id}/reject", post(memory::proposal_reject))
         .route("/api/schedules", get(schedule::list).post(schedule::create))
         .route("/api/schedules/{id}", delete(schedule::delete))
         .route("/api/schedules/{id}/toggle", post(schedule::toggle))

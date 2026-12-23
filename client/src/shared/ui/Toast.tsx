@@ -4,7 +4,7 @@ import { useToastStore } from '../store/toastStore';
 import { Icon } from './icons';
 import { t } from '../../shared/i18n';
 
-const ICON: Record<string, 'x' | 'check' | 'flame'> = { error: 'x', ok: 'check', info: 'flame' };
+const ICON: Record<string, 'x' | 'check' | 'water'> = { error: 'x', ok: 'check', info: 'water' };
 
 export function Toast() {
   const toasts = useToastStore((s) => s.toasts);

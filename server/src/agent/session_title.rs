@@ -38,6 +38,12 @@ pub async fn maybe_update_title(
     let Ok(Some(session)) = crate::db::repos::get_session(&state.pool, session_id).await else {
         return;
     };
+    // 用户手工改过的名字：漂移检查一律不得覆盖（0026 迁移）。
+    // 这条路径是"过一会又自动改回来"的根因——它原本只看是不是默认名，
+    // 用户改名后不再默认，每 3 轮就被模型按"话题转移"改掉。
+    if session.title_manual != 0 {
+        return;
+    }
     let title = session.title.trim().to_string();
     let is_default = DEFAULT_TITLES.contains(&title.as_str());
 

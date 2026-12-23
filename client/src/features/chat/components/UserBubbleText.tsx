@@ -55,7 +55,7 @@ export function UserBubbleText({ text, attachments = [] }: { text: string; attac
             <span className="bubble-skill-row">
               {names.map((n) => (
                 <span key={n} className="compose-skill-chip bubble-skill-chip">
-                  <Icon name="flame" size={11} className="compose-skill-icon" />
+                  <Icon name="water" size={11} className="compose-skill-icon" />
                   <span className="compose-skill-name">{n}</span>
                 </span>
               ))}

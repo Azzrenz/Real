@@ -322,10 +322,6 @@ export function ChatView({ sessionId }: Props) {
     };
   }, [sessionId]);
 
-  /** 任务运行中带附件的那条消息：暂存在这里，busy 落回后自动发出（见下方 effect）。
-   *  input 是用户**原样打的字**（text 里可能带 /skill 前缀），失败回滚时要还原它。 */
-  const queuedSendRef = useRef<{ text: string; atts: Attachment[]; input: string } | null>(null);
-
   /** 返回是否真的发出去了：调用方据此决定要不要把文字和附件还给输入框。 */
   const submitChat = async (content: string, atts: Attachment[] = []): Promise<boolean> => {
     setSending(true);
@@ -361,46 +357,41 @@ export function ChatView({ sessionId }: Props) {
     const text = prefix ? `${prefix} ${raw}`.trim() : raw;
     if ((!raw && attachments.length === 0 && pickedSkill.length === 0) || sending) return;
     if (busy) {
-      // 插话通道的入参里**没有附件**（`chatApi.interject` 只吃文本），
-      // 所以带附件的消息绝不能走进来——走过去就是"输入框清空、图无声消失"
-      // （2026-09-22 实测事故：用户带图发送，界面像发出去了，模型全程没收到）。
-      // 这里明确拦住并**保留输入框与附件**，等本轮结束后原样再发即可。
-      if (attachments.length > 0) {
-        // 任务运行中带附件：**不再硬拦**（2026-09-23 修）。
-        // 旧行为是弹一句"插话只能带文字"然后什么都不做 —— 对用户的感受就是
-        // "带图的消息永远发不出去，只能发文字"（连续两次反馈的现场）。
-        // 现在连文带图一起**排队**，本轮一结束自动原样发出（见下方 queuedSend effect）。
-        // 先接管输入框：消息已存进队列，留着草稿只会让人以为没发出去而重复发送。
-        queuedSendRef.current = { text, atts: attachments, input };
-        setInput('');
-        setAttachments([]);
-        // 技能常驻：排队发送也不清空，下一轮仍带着它
-        clearDraft(sessionId);
-        useToastStore.getState().show(
-          t('任务运行中：这条带 {n} 个附件的消息已排队，本轮一结束自动发送', {
-            n: attachments.length,
-          }),
-          'ok',
-        );
-        return;
-      }
-      if (!text) {
-        useToastStore.getState().show(t('任务运行中：文字插话才能入队（附件请等本轮结束再发）'), 'error');
-        return;
-      }
+      // 任务运行中：插话通道（/interject）现在和普通发送一样吃附件（0027）——
+      // 带图/带文件的文字直接入队，轮边界由任务注入；不再在本地排队等停止/结束才发。
+      const atts = attachments;
       try {
-        const res = await chatApi.interject(sessionId, text, 'append');
+        const res = await chatApi.interject(
+          sessionId,
+          text,
+          'append',
+          atts.length > 0 ? toPayload(atts) : undefined,
+        );
         // 后端其实已经跑完了（界面 busy 晚一拍）：没有 workflow 会来消费这条插话，
         // 直接当普通新消息发送、开新一轮 —— 而不是让它烂在队列里被下次发送作废。
         if (res && res.running === false) {
           setInput('');
-          const ok = await submitChat(text, []);
-          if (!ok) setInput(input);
+          setAttachments([]);
+          const ok = await submitChat(text, atts);
+          if (!ok) {
+            setInput(input);
+            setAttachments(atts);
+            writeDraft(sessionId, input, atts);
+          }
           return;
         }
-        useToastStore.getState().show(t('插话已入队：下一轮边界生效，气泡将出现在插入点'), 'ok');
         setInput('');
+        setAttachments([]);
+        // 技能常驻：入队不清空，下一轮仍带着它
+        clearDraft(sessionId);
+        useToastStore.getState().show(
+          atts.length > 0
+            ? t('插话已入队（含 {n} 个附件）：下一轮边界生效，气泡将出现在插入点', { n: atts.length })
+            : t('插话已入队：下一轮边界生效，气泡将出现在插入点'),
+          'ok',
+        );
       } catch (e) {
+        // 失败保留输入框与附件，用户改一下/重试即可，别让图无声消失
         useToastStore.getState().show((e as Error).message, 'error');
       }
       return;
@@ -453,23 +444,6 @@ export function ChatView({ sessionId }: Props) {
       writeDraft(sessionId, raw, atts);
     }
   };
-
-  // 排队发送：任务运行期间带附件的那条消息，等 busy 落回 false 后自动原样发出。
-  // 只在"闲下来且真的排着队"时动手，取走即清空 —— 重复渲染不会重复发送。
-  const submitChatRef = useRef(submitChat);
-  submitChatRef.current = submitChat;
-  useEffect(() => {
-    if (busy || sending) return;
-    const q = queuedSendRef.current;
-    if (!q) return;
-    queuedSendRef.current = null;
-    void submitChatRef.current(q.text, q.atts).then((ok) => {
-      if (ok) return;
-      setInput(q.input);
-      setAttachments(q.atts);
-      writeDraft(sessionId, q.input, q.atts);
-    });
-  }, [busy, sending, sessionId]);
 
  // Real regeneration: resend the latest user message as a new round.
   const regenerate = async () => {

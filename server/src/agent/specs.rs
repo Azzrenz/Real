@@ -25,7 +25,7 @@ struct Spec {
 }
 
 /// 规范注册表（编译期嵌入，避免运行时扫描文件系统）
-static REGISTRY: [Spec; 20] = [
+static REGISTRY: [Spec; 21] = [
         Spec {
             id: "SP-SHELL",
             summary: summary!("SP-SHELL"),
@@ -154,7 +154,7 @@ static REGISTRY: [Spec; 20] = [
             summary: summary!("SP-READBIG"),
             rules: rule!("read_big"),
             triggers: &[
-                "大文件", "几千行", "全文", "全部内容", "遍历", "太大", "读不完", "全部读",
+                "大文件", "几千行", "全文", "全部内容", "遍历", "读不完", "全部读",
             ],
         },
         Spec {
@@ -163,6 +163,33 @@ static REGISTRY: [Spec; 20] = [
             rules: rule!("evidence_layers"),
             triggers: &[
                 "挖出", "挖出来", "逆向", "解包", "反编译", "资源包", "皮肤", "提取资源",
+            ],
+        },
+        // 设计回路（程序性记忆）：不是"怎么画得好看"的灵感清单，而是可判定的约束 +
+        // 批评回路 + 记忆沉淀。语义层在 agent/memory/exocortex.rs，确定性数值门在 design_lint，
+        // 数值闭环（量 → 基线 → 改 → 比对 → 审计）走 UIFoundry MCP（ui_* 工具）。
+        // 排在 SP-VISUAL 之前：registry 顺序即预算填充顺序，"页面/仪表盘"类 UI 任务
+        // 不能先被 1400 字的 SP-VISUAL 吃光预算、把设计闭环挤成一句摘要。
+        Spec {
+            id: "SP-DESIGN",
+            summary: summary!("SP-DESIGN"),
+            rules: rule!("design_critique"),
+            triggers: &[
+                // 注意：不放裸 "ui"——"build/guide/require" 都含 ui，会误触发每个构建任务
+                "界面", "排版", "布局", "设计", "审美", "样式", "css", "配色", "间距",
+                "留白", "字阶", "字号", "字体", "栅格", "对齐", "层级", "组件", "卡片",
+                "按钮", "圆角", "阴影", "页面", "前端", "看板", "仪表盘", "响应式",
+                "design", "layout", "spacing", "typography", "theme", "tailwind",
+            ],
+        },
+        // 评价体系：对标手册 / 工程经验 / 工作流做法的可检索判据；先取判据再自评。
+        Spec {
+            id: "SP-EVAL",
+            summary: summary!("SP-EVAL"),
+            rules: rule!("eval_rubric"),
+            triggers: &[
+                "评价", "评审", "验收", "对标", "判据", "够不够", "好不好", "合格",
+                "cubase", "手册", "功能清单", "评价体系", "评分", "打分",
             ],
         },
         // Appended rather than inserted: the registry order IS the fill order (first come, first
@@ -182,20 +209,6 @@ static REGISTRY: [Spec; 20] = [
             triggers: &[
                 "改", "修", "补", "调整", "替换", "编辑", "覆写", "重写", "行号", "转义",
                 "加个", "加一个", "find", "old",
-            ],
-        },
-        // 设计回路（程序性记忆）：不是"怎么画得好看"的灵感清单，而是可判定的约束 +
-        // 批评回路 + 记忆沉淀。语义层在 agent/memory/exocortex.rs，确定性数值门在 design_lint。
-        Spec {
-            id: "SP-DESIGN",
-            summary: summary!("SP-DESIGN"),
-            rules: rule!("design_critique"),
-            triggers: &[
-                // 注意：不放裸 "ui"——"build/guide/require" 都含 ui，会误触发每个构建任务
-                "界面", "排版", "布局", "设计", "审美", "样式", "css", "配色", "间距",
-                "留白", "字阶", "字号", "字体", "栅格", "对齐", "层级", "组件", "卡片",
-                "按钮", "圆角", "阴影", "页面", "前端", "看板", "仪表盘", "响应式",
-                "design", "layout", "spacing", "typography", "theme", "tailwind",
             ],
         },
 ];
@@ -332,6 +345,37 @@ mod specs_tests {
             s.chars().count() <= BUDGET_CHARS + 400,
             "注入体应受预算约束（含摘要尾巴），实测 {} 字符",
             s.chars().count()
+        );
+    }
+
+    /// UI 任务即使同时命中 SP-VISUAL（"页面/仪表盘"），SP-DESIGN 也必须全文展开——
+    /// 它的数值闭环（ui_measure → baseline → diff → audit）不许被预算挤成一句摘要。
+    #[test]
+    fn design_spec_expands_even_when_visual_matches() {
+        for goal in [
+            "改一下这个页面按钮的间距",
+            "帮我调整这个仪表盘的布局和间距",
+            "这个页面 html 的 css 对齐有问题",
+        ] {
+            let s = match_specs(goal);
+            assert!(
+                s.contains("ui_measure"),
+                "UI 任务「{goal}」应全文注入 SP-DESIGN 的数值闭环：{s}"
+            );
+            assert!(
+                !s.contains("- [SP-DESIGN]"),
+                "UI 任务「{goal}」里 SP-DESIGN 不得被预算挤成摘要：{s}"
+            );
+        }
+    }
+
+    /// 「字号太大 / 圆角太大」是 UI 词，不该误触发 SP-READBIG（读大文件）去抢预算
+    #[test]
+    fn sized_too_big_is_not_a_readbig_trigger() {
+        let s = match_specs("圆角太大了，顺手改一下");
+        assert!(
+            !s.contains("SP-READBIG"),
+            "「太大」不是大文件信号，不得命中 SP-READBIG：{s}"
         );
     }
 }

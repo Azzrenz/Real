@@ -92,6 +92,10 @@ pub struct InterjectBody {
     pub text: String,
     #[serde(default = "default_interject_mode")]
     pub mode: String,
+    /// 任务运行中插话也可以带附件（截图/文档）：与普通发送共用同一套处理，
+    /// 轮边界注入时把图片块一并送进模型。旧客户端不传 = None，行为不变。
+    #[serde(default)]
+    pub attachments: Option<Vec<crate::routes::chat::AttachmentInput>>,
 }
 fn default_interject_mode() -> String {
     "append".into()
@@ -105,10 +109,7 @@ pub async fn interject(
     repos::get_session(&state.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("会话 {id} 不存在")))?;
-    let text = req.text.trim().to_string();
-    if text.is_empty() {
-        return Err(AppError::Validation("插话内容不能为空".into()));
-    }
+    let text = crate::routes::chat::sanitize_user_input(&req.text).trim().to_string();
     if req.mode != "append" && req.mode != "interrupt" {
         return Err(AppError::Validation(
             "mode 仅支持 append（追加）/interrupt（停下换活）".into(),
@@ -120,9 +121,55 @@ pub async fn interject(
     if !state.has_active_run(&id) {
         return Ok(Json(json!({"ok": true, "running": false, "queued": 0})));
     }
+    // 附件处理与普通发送同一实现（落盘/压缩/生成 meta+blocks+ctx）。
+    let crate::routes::chat::ProcessedAttachments { attach_meta, image_blocks, mut attach_ctx } =
+        match &req.attachments {
+            Some(atts) if !atts.is_empty() => {
+                crate::routes::chat::process_attachments(&state, &id, atts).await
+            }
+            _ => crate::routes::chat::ProcessedAttachments {
+                attach_meta: Vec::new(),
+                image_blocks: Vec::new(),
+                attach_ctx: Vec::new(),
+            },
+        };
+    // 纯图无字合法（与普通发送一致）；文字与附件皆空才拒。
+    if text.is_empty() && attach_meta.is_empty() {
+        return Err(AppError::Validation("插话内容不能为空".into()));
+    }
+    let display = if text.is_empty() {
+        crate::routes::chat::attachment_placeholder(&attach_meta)
+    } else {
+        text
+    };
+    // 视觉模型校验（同 chat）：模型不支持图片时明确告知「看不到、不要 read」。
+    let vision_model_name = state.effective_model(&id).await;
+    let is_vision = crate::model::catalog::model_vision(&vision_model_name);
+    if !is_vision && !image_blocks.is_empty() {
+        attach_ctx.push(format!(
+            "⚠️ 用户本轮插话附了 {} 张图片，但当前模型（{}）不支持图片输入——这些图片你看不到，\
+也**不要用 read 去读**（read 是文本读取器，只会把像素读成乱码）。\
+请明确告诉用户：图片没有被读取，需要切换到支持看图的模型，或请用户用文字描述图中内容。",
+            image_blocks.len(),
+            vision_model_name
+        ));
+    }
+    let att_json = if attach_meta.is_empty() {
+        None
+    } else {
+        Some(
+            json!({
+                "meta": attach_meta,
+                "blocks": if is_vision { image_blocks } else { Vec::new() },
+                "ctx": attach_ctx,
+            })
+            .to_string(),
+        )
+    };
     // 插话先入队（pending）；真正注入时由 workflow 排空、落 messages 行并回填 message_id
     // （那条消息带 interjection 标记；取消时由 cancel_pending_interjections 一并作废）。
-    repos::insert_interjection(&state.pool, &id, &text, &req.mode, None).await?;
+    repos::insert_interjection(&state.pool, &id, &display, &req.mode, None, att_json.as_deref())
+        .await?;
     let queued = repos::count_pending_interjections(&state.pool, &id).await?;
     Ok(Json(json!({"ok": true, "running": true, "queued": queued})))
 }
@@ -141,6 +188,15 @@ pub async fn interjections(
     let rows = repos::list_interjections(&state.pool, &id, Some(q.status).filter(|s| !s.is_empty()))
         .await?;
     Ok(Json(json!({"interjections": rows})))
+}
+
+/// 上下文续跑：新建同工作区/模型/Agent 的会话（新上下文）+ 交接消息 + 立刻启动一轮。
+pub async fn ralph_reset(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let (new_id, run_id, seed) = crate::agent::memory::ralph::reset(&state, &id).await?;
+    Ok(Json(crate::agent::memory::ralph::resp_json(&new_id, &run_id, &seed)))
 }
 
 pub async fn create(
@@ -220,6 +276,13 @@ pub async fn update(
     let mut updated = repos::update_session(&state.pool, &id, title, sp)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("会话 {id} 不存在")))?;
+    // 用户这次显式改了名字 → 上锁：自动命名与话题漂移一律不得再覆盖（0026 迁移）。
+    if title.is_some() {
+        repos::mark_title_manual(&state.pool, &id).await?;
+        updated = repos::get_session(&state.pool, &id)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("会话 {id} 不存在")))?;
+    }
     // 换 Agent：只认已启用的 id（空串 = 解绑）
     if let Some(aid) = req.agent_id.as_deref() {
         let aid = aid.trim();

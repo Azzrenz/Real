@@ -29,6 +29,12 @@ pub struct UpdateSettingsReq {
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// 云端短任务显式覆盖（留空 = 跟主模型）；None = 不变
+    pub aux_model: Option<String>,
+    /// 本地辅助（Engram 静态知识表 / 经验检索）总开关
+    pub aux_local: Option<bool>,
+    /// 本地辅助·语义命中（bge-m3 语义向量）开关
+    pub aux_semantic: Option<bool>,
     /// 带此字段时，model 落到**该会话**而不是全局默认（见 `switch_model_for_session`）。
     pub session_id: Option<String>,
     pub default_system_prompt: Option<String>,
@@ -271,6 +277,7 @@ async fn build_settings(state: &AppState, remote: bool) -> AppResult<Json<Value>
             json!(crate::path::data_root::available_drives()),
         )
     };
+    let aux_status = crate::agent::memory::engram::status_json().await;
     Ok(Json(json!({
         "llm_mode": match s.llm_mode { crate::config::LlmMode::Real => "real", _ => "mock" },
         "model": s.model,
@@ -305,6 +312,13 @@ async fn build_settings(state: &AppState, remote: bool) -> AppResult<Json<Value>
         // Agent 自主档 + realGuard 提醒间隔
         "agent_mode": s.agent_mode,
         "real_guard_interval": s.real_guard_interval,
+        // 云端短任务显式覆盖（null = 跟主模型）+ 实际生效值（本地辅助见 aux_local / aux_semantic / aux_status）
+        "aux_model": s.aux_model,
+        "aux_model_effective": crate::config::settings::cheap_model(&s, &s.model),
+        // 本地辅助（辅助模型）：开关 + 静态知识表规模 / 语义向量 / bge-m3 在线状态
+        "aux_local": s.aux_local,
+        "aux_semantic": s.aux_semantic,
+        "aux_status": aux_status,
         // 长期记忆作用域：`shared` = 按工作区跨会话共享；`session` = 只在本任务可见
         "memory_scope": memory_scope,
         "models": models,
@@ -644,6 +658,39 @@ pub async fn put(
         crate::config::settings::set_agent_mode(mode);
         tracing::info!(mode = %mode, "Agent 自主档已切换");
     }
+    if let Some(v) = &req.aux_model {
+        let m = v.trim();
+        let val = if m.is_empty() {
+            None
+        } else {
+            let known = crate::model::catalog::model_ids().iter().any(|x| x == m)
+                || crate::pricing::model_list().iter().any(|x| x == m);
+            if !known {
+                return Err(AppError::Validation(format!(
+                    "辅助模型 {m} 不在可选模型列表里"
+                )));
+            }
+            Some(m.to_string())
+        };
+        match &val {
+            Some(m) => repos::set_setting(&state.pool, "aux_model", m).await?,
+            None => repos::delete_setting(&state.pool, "aux_model").await?,
+        }
+        state.settings.write().await.aux_model = val;
+        tracing::info!(aux_model = ?req.aux_model, "辅助模型设置已更新");
+    }
+    if let Some(on) = req.aux_local {
+        repos::set_setting(&state.pool, "aux_local", if on { "1" } else { "0" }).await?;
+        state.settings.write().await.aux_local = on;
+        crate::config::settings::set_aux_local(on);
+        tracing::info!(enabled = on, "本地辅助（Engram 静态知识表）开关已更新");
+    }
+    if let Some(on) = req.aux_semantic {
+        repos::set_setting(&state.pool, "aux_semantic", if on { "1" } else { "0" }).await?;
+        state.settings.write().await.aux_semantic = on;
+        crate::config::settings::set_aux_semantic(on);
+        tracing::info!(enabled = on, "本地辅助·语义命中（bge-m3）开关已更新");
+    }
     if let Some(v) = &req.real_guard_interval {
         if !matches!(v.as_str(), "off" | "6h" | "12h" | "24h" | "10rounds" | "stage") {
             return Err(AppError::Validation("real_guard_interval 非法".into()));
@@ -724,6 +771,15 @@ pub async fn put(
 }
 
 /// POST /api/settings/test — 探测连通性（按当前模型解析出的端点，与主链路同源）
+/// 确保 bge-m3 embedding 服务在线（设置面板「启动检索服务」）：拉起后返回最新状态。
+pub async fn start_embedding() -> AppResult<Json<Value>> {
+    let online = crate::agent::memory::engram::ensure_embedding().await;
+    Ok(Json(json!({
+        "ok": online,
+        "status": crate::agent::memory::engram::status_json().await,
+    })))
+}
+
 pub async fn test(State(state): State<AppState>) -> AppResult<Json<Value>> {
     let (base_url, _) = {
         let s = state.settings.read().await;

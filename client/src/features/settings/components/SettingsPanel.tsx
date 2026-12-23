@@ -36,7 +36,7 @@ const TABS: Array<{ id: Tab; label: string; icon: IconName; hint: string }> = [
   { id: 'tuning', label: '调优', icon: 'history', hint: '轮次 / 预算 / 压缩阈值' },
   { id: 'schedule', label: '定时任务', icon: 'refresh', hint: '按点自动跑任务' },
   { id: 'mcp', label: 'MCP 服务器', icon: 'wrench', hint: '接入外部工具服务' },
-  { id: 'about', label: '关于', icon: 'flame', hint: '服务状态' },
+  { id: 'about', label: '关于', icon: 'water', hint: '服务状态' },
 ];
 
 /** The four confirm actions a default can be set for (select_workspace / ask are per-request). */
@@ -65,8 +65,20 @@ export function SettingsPanel({ onClose }: Props) {
     autoApproveDanger, toggleAutoApproveDanger,
     computerUse, setComputerUse, computerUseMode, setComputerUseMode,
     agentMode, setAgentMode, realGuardInterval, setRealGuardInterval,
+    auxLocal, setAuxLocal, auxSemantic, setAuxSemantic, startEmbedding,
   } = useSettings();
   const t = useT();
+
+  const currentProvider = providers.find((p) => p.models.some((m) => m.id === model));
+  const providerLabel = currentProvider?.name || (model.startsWith('glm') ? t('智谱 GLM') : 'DeepSeek');
+  const keyPlaceholder = backend?.has_api_key
+    ? t('已配置（留空则不改动）')
+    : model.startsWith('glm')
+      ? t('粘贴智谱 Key（open.bigmodel.cn 获取）')
+      : currentProvider
+        ? t('粘贴 {p} 的 Key', { p: providerLabel })
+        : 'sk-…';
+
   const [guardSnapshots, setGuardSnapshots] = useState<string[]>([]);
   useEffect(() => {
     void http.get<{ ids: string[] }>('/api/real-guard/snapshots')
@@ -239,6 +251,77 @@ export function SettingsPanel({ onClose }: Props) {
                 </section>
 
                 <section className="settings-sec">
+                  <div className="sec-title">{t('辅助模型（本地）')}</div>
+                  <div className="cog-cua-row">
+                    <span className="cog-label">{t('检索 · Engram 静态知识表（n-gram）')}</span>
+                    <div className="seg">
+                      {([true, false] as const).map((on) => (
+                        <button
+                          key={String(on)}
+                          type="button"
+                          className={`seg-btn${auxLocal === on ? ' active' : ''}`}
+                          onClick={() => {
+                            if (auxLocal !== on) void setAuxLocal(on).catch(() => undefined);
+                          }}
+                        >
+                          {on ? t('开启') : t('关闭')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {backend?.aux_status ? (
+                    <p className="field-note">
+                      {t('指令卡 {c} · 硬规则 {r} · 清单 {k} · 代码符号 {s}', {
+                        c: backend.aux_status.cards,
+                        r: backend.aux_status.rules,
+                        k: backend.aux_status.checklists,
+                        s: backend.aux_status.code_rows,
+                      })}
+                    </p>
+                  ) : null}
+                  <div className="cog-cua-row">
+                    <span className="cog-label">{t('语义命中 · bge-m3（本地向量）')}</span>
+                    <div className="seg">
+                      {([true, false] as const).map((on) => (
+                        <button
+                          key={String(on)}
+                          type="button"
+                          className={`seg-btn${auxSemantic === on ? ' active' : ''}`}
+                          onClick={() => {
+                            if (auxSemantic !== on) void setAuxSemantic(on).catch(() => undefined);
+                          }}
+                        >
+                          {on ? t('开启') : t('关闭')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {backend?.aux_status ? (
+                    <p className="field-note">
+                      {t('语义向量 {v} 张（{d} 维） · bge-m3 服务{online}', {
+                        v: backend.aux_status.semantic_loaded ? backend.aux_status.semantic_cards : 0,
+                        d: backend.aux_status.semantic_dim,
+                        online: backend.aux_status.embed_online ? t('在线') : t('离线'),
+                      })}
+                    </p>
+                  ) : (
+                    <p className="field-note">{t('辅助模型状态未就绪（后端需重启一次）')}</p>
+                  )}
+                  <p className="field-note">
+                    {t('云端只有主模型（DeepSeek / GLM 里选一个当主模型）；这两个本地模型是辅助：检索负责静态知识表 n-gram 查词，语义命中负责同义改写的向量检索，都在本地、零云端 token。')}
+                  </p>
+                  {backend?.aux_status && !backend.aux_status.embed_online && auxSemantic && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => void startEmbedding()}
+                    >
+                      {t('启动语义命中服务（bge-m3）')}
+                    </button>
+                  )}
+                </section>
+
+                <section className="settings-sec">
                   <div className="sec-title">{t('电脑操作')}</div>
                   <div className="cog-cua-row">
                     <span className="cog-label">{t('电脑操作（CUA）')}</span>
@@ -283,13 +366,13 @@ export function SettingsPanel({ onClose }: Props) {
                   <div className="sec-title">{t('凭据与端点')}</div>
                   <label className="field">
                     <span className="field-label">
-                      {t('API Key（{p}）', { p: model.startsWith('glm') ? t('智谱 GLM') : 'DeepSeek' })}
+                      {t('API Key（{p}）', { p: providerLabel })}
                     </span>
                     <input
                       className="input"
                       type="password"
                       value={apiKey}
-                      placeholder={backend?.has_api_key ? t('已配置（留空则不改动）') : (model.startsWith('glm') ? t('粘贴智谱 Key（open.bigmodel.cn 获取）') : 'sk-…')}
+                      placeholder={keyPlaceholder}
                       onChange={(e) => patch({ apiKey: e.target.value })}
                       autoComplete="off"
                     />

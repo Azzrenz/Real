@@ -109,6 +109,10 @@
   --real: #b89363;
   --real-bright: #caa876;
   --real-dim: #8a6f4d;
+  /* 水滴品牌标专用金色：与 --real 铜色分开，调品牌色不牵连全站强调色。 */
+  --water: #c9a227;
+  --water-bright: #e0bc43;
+  --water-soft: rgba(201, 162, 39, 0.14);
   --real-soft: rgba(184, 147, 99, 0.12);
   --diff-del-fg: #e89a9a;
   --diff-del-bg: rgba(220, 110, 110, 0.12);
@@ -230,6 +234,10 @@
 
   --real: #8f6a44;
   --real-bright: #a07c52;
+  /* 水滴品牌标：深色主题下提亮一档，保证在深底上仍是金色而非暗铜。 */
+  --water: #d4b13c;
+  --water-bright: #ecc75c;
+  --water-soft: rgba(212, 177, 60, 0.16);
   --diff-del-fg: #cf6f6a;
   --diff-del-bg: rgba(220, 110, 110, 0.10);
   --diff-add-fg: #4f9e78;

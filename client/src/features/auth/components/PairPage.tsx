@@ -40,7 +40,7 @@ export function PairPage() {
     <div className="pair-screen">
       <div className="pair-card">
         <div className="pair-brand">
-          <Icon name="flame" size={40} className="pair-flame" />
+          <Icon name="water" size={40} className="pair-flame" />
           <span className="pair-name">Real</span>
         </div>
 

@@ -29,6 +29,7 @@ export const EP = {
     interject: (id: string) => `/api/sessions/${id}/interject`,
     cancel: (id: string) => `/api/sessions/${id}/cancel`,
     confirm: (id: string) => `/api/sessions/${id}/confirm`,
+    ralph: (id: string) => `/api/sessions/${id}/ralph`,
   },
 
   events: {
@@ -52,6 +53,7 @@ export const EP = {
     get: () => '/api/settings',
     put: () => '/api/settings',
     test: () => '/api/settings/test',
+    startEmbedding: () => '/api/settings/embedding/start',
   },
 
   memory: {
@@ -65,6 +67,9 @@ export const EP = {
     removeTheme: (id: string | number) => `/api/memory/themes/${encodeURIComponent(String(id))}`,
     digests: (workspace = '') => `/api/memory/digests${ws(workspace)}`,
     stats: (workspace = '') => `/api/memory/stats${ws(workspace)}`,
+    proposals: (workspace = '') => `/api/memory/proposals${ws(workspace)}`,
+    approveProposal: (id: string) => `/api/memory/proposals/${encodeURIComponent(id)}/approve`,
+    rejectProposal: (id: string) => `/api/memory/proposals/${encodeURIComponent(id)}/reject`,
   },
 
   /** 项目进度卡（交接班）：按会话取工作区，不接受前端指定路径。 */

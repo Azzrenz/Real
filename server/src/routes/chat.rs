@@ -112,7 +112,7 @@ fn is_raster_image(ext: &str) -> bool {
 }
 
 /// 纯附件（用户一个字没打）时，消息气泡/历史索引要有个可见占位，否则只剩一张图、文字区空白。
-fn attachment_placeholder(meta: &[Value]) -> String {
+pub(crate) fn attachment_placeholder(meta: &[Value]) -> String {
     let images = meta
         .iter()
         .filter(|v| v.get("kind").and_then(|k| k.as_str()) == Some("image"))
@@ -185,6 +185,133 @@ async fn attachment_dir(state: &AppState, session_id: &str) -> Option<std::path:
     ))
 }
 
+/// 附件处理产物：给前端回显的 meta、给模型输入的 image blocks、给模型文本的上下文说明。
+pub(crate) struct ProcessedAttachments {
+    pub attach_meta: Vec<Value>,
+    pub image_blocks: Vec<Value>,
+    pub attach_ctx: Vec<String>,
+}
+
+/// 附件统一处理（普通发送与任务中插话共用）：落盘到任务工作空间 uploads/、
+/// 压缩大图、生成三份形态。行为与原先 chat 内联块逐字一致。
+pub(crate) async fn process_attachments(
+    state: &AppState,
+    session_id: &str,
+    atts: &[AttachmentInput],
+) -> ProcessedAttachments {
+    let mut attach_meta: Vec<Value> = Vec::new();
+    let mut image_blocks: Vec<Value> = Vec::new();
+    let mut attach_ctx: Vec<String> = Vec::new();
+    if !atts.is_empty() {
+    // 附件落盘到**本任务工作空间**的 `uploads/`（模型可读回，前端也有据可查）；
+    let dir = match attachment_dir(&state, &session_id).await {
+        Some(d) => d,
+        None => crate::path::data_root::attachments_dir().join(&session_id),
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(session = %session_id, error = %e, "附件目录创建失败");
+    }
+    for (i, att) in atts.iter().enumerate().take(10) {
+        let raw_name = att.name.trim().to_string();
+        let mut data_url = att.data_url.trim().to_string();
+        let label = att.label.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        if raw_name.is_empty() || data_url.is_empty() {
+            continue;
+        }
+        if let Some(mark) = label {
+            attach_ctx.push(format!(
+                "用户在本条消息的文字里用 {mark} 指代附件「{raw_name}」——回答时按这个编号对应，不要把 {mark} 当成无关符号。"
+            ));
+        }
+        // 文件名清洗（防路径穿越/非法字符）—— （拔种子：中文名被洗成
+        let fname = sanitize_attachment_name(&raw_name, i);
+        // base64 解码（兼容 data: 前缀）
+        let b64 = data_url
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(&data_url);
+        let bytes = match crate::tools::base::base64_decode(b64) {
+            Some(b) if !b.is_empty() => b,
+            _ => continue,
+        };
+        let path = dir.join(&fname);
+        if let Err(e) = std::fs::write(&path, &bytes) {
+            tracing::warn!(session = %session_id, error = %e, "附件写盘失败: {fname}");
+            continue;
+        }
+        let p = path.display().to_string();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .unwrap_or_default();
+        let is_image = is_raster_image(&ext);
+        if is_image {
+            // 收图即压缩：1.7MP 截图 base64 ≈1.2MB 原样进历史 →
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp")
+                && bytes.len() > 400 * 1024
+                && data_url.starts_with("data:image/")
+            {
+                if let Some(comp) = compress_image_large(&bytes) {
+                    if comp.len() < bytes.len() {
+                        data_url = format!(
+                            "data:image/jpeg;base64,{}",
+                            crate::tools::base::base64_encode(&comp)
+                        );
+                        // 落盘同步为压缩版（磁盘不囤原图，前端/模型读的是同一份）
+                        let _ = std::fs::write(&path, &comp);
+                    }
+                }
+            }
+            if data_url.starts_with("data:image/") {
+                image_blocks.push(json!({
+                    "type": "input_image",
+                    "image_url": data_url,
+                    "detail": "low",
+                }));
+            }
+            // 图片**不走文本上下文**（像素进不了文本），但必须在文本里留一条"别去 read 它"
+            attach_ctx.push(format!(
+                "📎 {raw_name}（图片，已保存：{p}）—— **不要用 read 读图片**：read 是文本读取器，只会把像素解成乱码。要再次查看它，请把它作为附件重新发送。"
+            ));
+            attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url, "label": label }));
+        } else if ext == "svg" {
+            match crate::tools::doc::read_document(&p) {
+                Ok(text) => attach_ctx.push(svg_prompt(&text, &raw_name, &p)),
+                Err(e) => attach_ctx.push(format!(
+                    "📎 {raw_name}（SVG 矢量图，已保存：{p}）—— 按文本读取失败（{e}）。\
+它是**文本 XML**，请直接用 read 读它的源码（不要当成像素图去处理）。"
+                )),
+            }
+            attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url, "label": label }));
+        } else if crate::tools::doc::is_supported_ext(&ext) {
+            // 文档类：读内容注入模型上下文（截断 6000 字符，防上下文爆炸）
+            match crate::tools::doc::read_document(&p) {
+                Ok(text) => {
+                    // （附件策略升级）：结构化预览替代纯开头截断——
+                    attach_ctx
+                        .push(crate::tools::doc::document_preview(&text, &raw_name, &p));
+                }
+                Err(_) => {
+                    // 解析失败 → 回退给路径，模型可用 read 工具读
+                    attach_ctx.push(format!(
+                        "📎 {raw_name}（已保存，路径 {p}；需要时用 read 读取）"
+                    ));
+                }
+            }
+            attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url, "label": label }));
+        } else {
+            // 其余二进制：给路径，模型自行决定读
+            attach_ctx.push(format!(
+                "📎 {raw_name}（已保存，路径 {p}；需要时用 read 读取）"
+            ));
+            attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url, "label": label }));
+        }
+    }
+    }
+    ProcessedAttachments { attach_meta, image_blocks, attach_ctx }
+}
+
 pub async fn chat(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
@@ -196,120 +323,11 @@ pub async fn chat(
     // 校验挪到附件处理之后：文字为空且**没有任何有效附件**才报错。
     let content = sanitize_user_input(&req.content).trim().to_string();
 
-    // ===== 附件处理（移植 doc_reader）=====
-    let mut attach_meta: Vec<Value> = Vec::new();
-    let mut image_blocks: Vec<Value> = Vec::new();
-    let mut attach_ctx: Vec<String> = Vec::new();
-    if let Some(atts) = &req.attachments {
-        if !atts.is_empty() {
-            // 附件落盘到**本任务工作空间**的 `uploads/`（模型可读回，前端也有据可查）；
-            let dir = match attachment_dir(&state, &session_id).await {
-                Some(d) => d,
-                None => crate::path::data_root::attachments_dir().join(&session_id),
-            };
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                tracing::warn!(session = %session_id, error = %e, "附件目录创建失败");
-            }
-            for (i, att) in atts.iter().enumerate().take(10) {
-                let raw_name = att.name.trim().to_string();
-                let mut data_url = att.data_url.trim().to_string();
-                let label = att.label.as_deref().map(str::trim).filter(|v| !v.is_empty());
-                if raw_name.is_empty() || data_url.is_empty() {
-                    continue;
-                }
-                if let Some(mark) = label {
-                    attach_ctx.push(format!(
-                        "用户在本条消息的文字里用 {mark} 指代附件「{raw_name}」——回答时按这个编号对应，不要把 {mark} 当成无关符号。"
-                    ));
-                }
-                // 文件名清洗（防路径穿越/非法字符）—— （拔种子：中文名被洗成
-                let fname = sanitize_attachment_name(&raw_name, i);
-                // base64 解码（兼容 data: 前缀）
-                let b64 = data_url
-                    .split_once(',')
-                    .map(|(_, b)| b)
-                    .unwrap_or(&data_url);
-                let bytes = match crate::tools::base::base64_decode(b64) {
-                    Some(b) if !b.is_empty() => b,
-                    _ => continue,
-                };
-                let path = dir.join(&fname);
-                if let Err(e) = std::fs::write(&path, &bytes) {
-                    tracing::warn!(session = %session_id, error = %e, "附件写盘失败: {fname}");
-                    continue;
-                }
-                let p = path.display().to_string();
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_lowercase())
-                    .unwrap_or_default();
-                let is_image = is_raster_image(&ext);
-                if is_image {
-                    // 收图即压缩：1.7MP 截图 base64 ≈1.2MB 原样进历史 →
-                    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp")
-                        && bytes.len() > 400 * 1024
-                        && data_url.starts_with("data:image/")
-                    {
-                        if let Some(comp) = compress_image_large(&bytes) {
-                            if comp.len() < bytes.len() {
-                                data_url = format!(
-                                    "data:image/jpeg;base64,{}",
-                                    crate::tools::base::base64_encode(&comp)
-                                );
-                                // 落盘同步为压缩版（磁盘不囤原图，前端/模型读的是同一份）
-                                let _ = std::fs::write(&path, &comp);
-                            }
-                        }
-                    }
-                    if data_url.starts_with("data:image/") {
-                        image_blocks.push(json!({
-                            "type": "input_image",
-                            "image_url": data_url,
-                            "detail": "low",
-                        }));
-                    }
-                    // 图片**不走文本上下文**（像素进不了文本），但必须在文本里留一条"别去 read 它"
-                    attach_ctx.push(format!(
-                        "📎 {raw_name}（图片，已保存：{p}）—— **不要用 read 读图片**：read 是文本读取器，只会把像素解成乱码。要再次查看它，请把它作为附件重新发送。"
-                    ));
-                    attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url, "label": label }));
-                } else if ext == "svg" {
-                    match crate::tools::doc::read_document(&p) {
-                        Ok(text) => attach_ctx.push(svg_prompt(&text, &raw_name, &p)),
-                        Err(e) => attach_ctx.push(format!(
-                            "📎 {raw_name}（SVG 矢量图，已保存：{p}）—— 按文本读取失败（{e}）。\
-它是**文本 XML**，请直接用 read 读它的源码（不要当成像素图去处理）。"
-                        )),
-                    }
-                    attach_meta.push(json!({ "name": raw_name, "kind": "image", "preview": data_url, "data_url": data_url, "label": label }));
-                } else if crate::tools::doc::is_supported_ext(&ext) {
-                    // 文档类：读内容注入模型上下文（截断 6000 字符，防上下文爆炸）
-                    match crate::tools::doc::read_document(&p) {
-                        Ok(text) => {
-                            // （附件策略升级）：结构化预览替代纯开头截断——
-                            attach_ctx
-                                .push(crate::tools::doc::document_preview(&text, &raw_name, &p));
-                        }
-                        Err(_) => {
-                            // 解析失败 → 回退给路径，模型可用 read 工具读
-                            attach_ctx.push(format!(
-                                "📎 {raw_name}（已保存，路径 {p}；需要时用 read 读取）"
-                            ));
-                        }
-                    }
-                    attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url, "label": label }));
-                } else {
-                    // 其余二进制：给路径，模型自行决定读
-                    attach_ctx.push(format!(
-                        "📎 {raw_name}（已保存，路径 {p}；需要时用 read 读取）"
-                    ));
-                    attach_meta.push(json!({ "name": raw_name, "kind": "file", "preview": null, "data_url": data_url, "label": label }));
-                }
-            }
-        }
-    }
-
+    // ===== 附件处理（移植 doc_reader；与任务中插话共用 process_attachments）=====
+    let ProcessedAttachments { attach_meta, image_blocks, mut attach_ctx } = match &req.attachments {
+        Some(atts) if !atts.is_empty() => process_attachments(&state, &session_id, atts).await,
+        _ => ProcessedAttachments { attach_meta: Vec::new(), image_blocks: Vec::new(), attach_ctx: Vec::new() },
+    };
     // 空文字必须有至少一个成功落盘的附件兜底；空文字 + 全无效附件 = 真正空消息。
     if content.is_empty() && attach_meta.is_empty() {
         return Err(AppError::Validation("消息内容或附件不能为空".into()));

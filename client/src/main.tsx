@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { SkillDetailWindow } from './app/SkillDetailWindow';
+import { FileWindow } from './app/FileWindow';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/shell.css';
@@ -15,14 +16,23 @@ declare global {
   interface Window {
     /** Injected by Rust before load when this webview is a skill detail window. */
     __REAL_SKILL__?: string;
+    /** Injected by Rust before load when this webview is a standalone file preview window. */
+    __REAL_FILE__?: string;
   }
 }
 
-// One bundle serves every window; the only remaining extra window is skill detail.
+// One bundle serves every window; skill detail and standalone file preview route themselves.
 const skillName = window.__REAL_SKILL__;
+const filePath = window.__REAL_FILE__;
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {skillName ? <SkillDetailWindow name={skillName} /> : <App />}
+    {skillName ? (
+      <SkillDetailWindow name={skillName} />
+    ) : filePath ? (
+      <FileWindow path={filePath} />
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 );

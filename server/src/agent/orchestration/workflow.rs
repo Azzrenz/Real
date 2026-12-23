@@ -330,6 +330,37 @@ pub async fn run_agent(
         };
     }
 
+    // 动态记忆统一路由（Memory Router）：本地经验(Engram/语义命中) / 上轮未决(摘要卡 open) /
+    // 工作流卡(Qualify+归因加权) / 工具记忆 —— 统一打分、去重、按总字符预算择优注入；
+    // 同时记下本轮注入项，回合结束由 router::attribute 回写成功/失败（好卡加权、坏卡隔离）。
+    // 自适应装配：按场景与缓存命中率决定预算/预取/验证强度；登记后 router 读同一份预算。
+    {
+        let hit = crate::agent::memory::warmup::hit_rate();
+        let pressure_high = user_input.chars().count() > 6000;
+        let d = crate::agent::memory::adaptive::decide(&user_input, hit, pressure_high);
+        let prefetch_n = d.prefetch_n;
+        crate::agent::memory::adaptive::remember(session_id, d);
+        // 预取只入缓存、不注入 prompt（护住前缀缓存）；后台跑，不阻塞本轮装配。
+        if crate::agent::memory::warmup::enabled() {
+            let sid = session_id.to_string();
+            let hints = vec![user_input.clone()];
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::agent::memory::warmup::prefetch(&sid, &hints, prefetch_n)
+                })
+                .await;
+            });
+        }
+    }
+    let routed = crate::agent::memory::router::assemble(&ctx.pool, session_id, &user_input).await;
+    if !routed.is_empty() {
+        memory_ctx = if memory_ctx.is_empty() {
+            routed
+        } else {
+            format!("{routed}\n\n{memory_ctx}")
+        };
+    }
+
     // 流式转发器：模型增量 mpsc → 按序 emit；排空后才发 EV_COMPLETE。
     let (stream_tx, mut stream_rx) =
         tokio::sync::mpsc::unbounded_channel::<(&'static str, serde_json::Value)>();
@@ -356,8 +387,11 @@ pub async fn run_agent(
             Arc::from(format!(
                 "{base}
 
-【FreeHand 自主模式】本轮只暴露一个 run 命令工具。
+【FreeHand 自主模式】本轮工具：run（自由命令）+ recall_experience（只读查经验/代码位置）+ search_history（回查本会话旧回合原文包）+ evaluate（取评价体系判据并算证据覆盖）。
 你自己决定怎么查、怎么改、怎么验证：优先用 shell/grep/脚本完成，自行设定超时与步骤，不必等现成工具。
+开工前若不确定「以前怎么做过 / 踩过什么坑 / 某个符号在哪」→ 先调一次 recall_experience（knowledge=经验做法，code=文件:行号:符号）再动手，别凭记忆猜或盲搜几十轮。
+要旧回合的原话/命令/报错细节（摘要卡被压掉的部分）→ search_history 查原文包，再 read 全文。
+做 DAW 功能/对标 Cubase/验收方案 → 先 evaluate 取判据；交付前再用 evidence（命令输出/测试/对拍数值）跑一次覆盖，未覆盖的写进 blocking。
 改 Real 自身源码或配置时仍会经过 realGuard 提醒。"
             ))
         } else {
@@ -488,6 +522,44 @@ pub async fn run_agent(
                     &ctx.pool, session_id, &user_input, &answer, &changed, &usage,
                 )
                 .await;
+                // 结果归因：本轮注入的记忆卡/工具 → 成功计数（好卡加权）
+                crate::agent::memory::router::attribute(&ctx.pool, session_id, true).await;
+                // 执行轨迹落盘：目标 / 场景 / 判据 / 证据 / 奖励 / 结果 —— 后训练数据的最小单元。
+                {
+                    let sc = crate::agent::eval::detect_scenario(&user_input);
+                    let mut ev = answer.clone();
+                    if !changed.is_empty() {
+                        ev.push_str("\n改动文件：");
+                        ev.push_str(&changed.join(", "));
+                    }
+                    crate::agent::eval::record_trajectory(session_id, &user_input, sc, &ev, true, 8);
+                }
+            }
+            // 回合摘要蒸馏：回合结束后台把本轮原文压成摘要卡（不阻塞主路径）；装配时窗口外回合用它替换原文。
+            // 便宜模型、不阻塞本轮；装配期改写闸门放行时窗口外回合即用它替换原文。
+            if crate::agent::memory::turn_digest::enabled() {
+                let st = ctx.clone();
+                let sid = session_id.to_string();
+                tokio::spawn(async move {
+                    crate::agent::memory::turn_digest::on_turn_end(&st, &sid).await;
+                });
+            }
+            // 工作流经验卡：本轮真实执行过程 → 「这类事怎么做」（步骤/注意/验证）——
+            // 后台提炼、按同类任务检索注入（turn_workflows 表，session_id='' 为 WorkBuddy 全局种子）。
+            if crate::agent::memory::turn_workflow::enabled() {
+                let st = ctx.clone();
+                let sid = session_id.to_string();
+                tokio::spawn(async move {
+                    crate::agent::memory::turn_workflow::on_turn_end(&st, &sid).await;
+                });
+            }
+            // 工具记忆：本轮 tool_calls 累计到 tool_usage（高频辅助工具/脚本后续自动晋升固定工具）
+            if crate::agent::memory::tool_memory::enabled() {
+                let st = ctx.clone();
+                let sid = session_id.to_string();
+                tokio::spawn(async move {
+                    crate::agent::memory::tool_memory::on_turn_end(&st, &sid).await;
+                });
             }
             // 真动过文件才叫任务：闲聊与纯问答不占用任务名与板块标签
             if !changed.is_empty() {
@@ -530,6 +602,12 @@ pub async fn run_agent(
             Ok(AgentOutcome { answer })
         }
         Err(e) => {
+            // 结果归因：本轮注入的记忆卡/工具 → 失败计数（坏卡降权/隔离）
+            crate::agent::memory::router::attribute(&ctx.pool, session_id, false).await;
+            {
+                let sc = crate::agent::eval::detect_scenario(&user_input);
+                crate::agent::eval::record_trajectory(session_id, &user_input, sc, &e.to_string(), false, 8);
+            }
             // 取消类错误保持静默（终态由路由层 EV_CANCELLED 独占），只上抛防双卡。
             if !cancel.is_cancelled() {
                 let _ = crate::sse::emit(ctx, session_id, crate::sse::EV_ERROR, crate::sse::with_run(json!({
@@ -650,6 +728,32 @@ fn round_frame_item(frame_text: String, image_blocks: &[Value]) -> InputItem {
         role: "user".into(),
         content: json!(blocks),
         tool_calls: None,
+    }
+}
+
+/// 插话附件（0027）：{meta, blocks, ctx} —— 与 /api/sessions/{id}/interject 落库结构对应。
+#[derive(Default)]
+struct InterjectionAtt {
+    meta: Vec<Value>,
+    blocks: Vec<Value>,
+    ctx: Vec<String>,
+}
+
+fn parse_interjection_att(raw: Option<&str>) -> InterjectionAtt {
+    let Some(s) = raw else {
+        return InterjectionAtt::default();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(s) else {
+        return InterjectionAtt::default();
+    };
+    InterjectionAtt {
+        meta: v.get("meta").and_then(|x| x.as_array()).cloned().unwrap_or_default(),
+        blocks: v.get("blocks").and_then(|x| x.as_array()).cloned().unwrap_or_default(),
+        ctx: v
+            .get("ctx")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -1119,23 +1223,38 @@ impl Loop<'_> {
             return 0;
         }
         for it in &inj {
+            let att = parse_interjection_att(it.attachments.as_deref());
+            let mut prompt = format!(
+                "【用户插话 · 必须在当前任务里落实】这是用户本人在你干活时直接追加的指令/修正（不是闲聊、不是背景信息）。\
+若它与你的原计划冲突，以它为准；若本轮刚开始收尾，先按它调整再交付，并在最终回复里明确回应这条插话：\n{}",
+                it.text
+            );
+            // 附件上下文（图片说明 / 文档预览 / 路径）拼在插话正文后，与普通发送同一口径。
+            if !att.ctx.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&att.ctx.join("\n\n"));
+            }
+            // 带图插话：把 input_image 块隨用户消息送进模型（无块时保持纯字符串，与旧行为一致）。
+            let content = if att.blocks.is_empty() {
+                json!(prompt)
+            } else {
+                let mut blocks = vec![json!({"type": "input_text", "text": prompt})];
+                blocks.extend(att.blocks.iter().cloned());
+                json!(blocks)
+            };
             // 口吻必须是「用户本人的直接指令」：旧文案写成「补充说明…不要当作新任务目标」，
             // 模型常把它当背景噪音忽略 —— 插话要的是被落实，不是被记录。
             st.items.push(InputItem::Message {
                 role: "user".into(),
-                content: json!(format!(
-                    "【用户插话 · 必须在当前任务里落实】这是用户本人在你干活时直接追加的指令/修正（不是闲聊、不是背景信息）。\
-若它与你的原计划冲突，以它为准；若本轮刚开始收尾，先按它调整再交付，并在最终回复里明确回应这条插话：\n{}",
-                    it.text
-                )),
+                content,
                 tool_calls: None,
             });
-            // 插话以事件身份进流：前端在注入点渲染内联用户气泡
-            self.emit(
-                crate::sse::EV_USER_INTERJECTION,
-                json!({ "text": it.text, "round": st.rounds }),
-            )
-            .await;
+            // 插话以事件身份进流：前端在注入点渲染内联用户气泡（带附件 meta 供气泡回显图）。
+            let mut ev = json!({ "text": it.text, "round": st.rounds });
+            if !att.meta.is_empty() {
+                ev["attachments"] = json!(att.meta);
+            }
+            self.emit(crate::sse::EV_USER_INTERJECTION, ev).await;
         }
         // 落成真实 user 消息（带 interjection 标记）：下次历史重建时插话仍在对话里，
         // 不会只剩一次 SSE 气泡、模型下一轮却看不到。按 message_id 回填关联。
@@ -1145,13 +1264,19 @@ impl Loop<'_> {
         )
         .await
         {
-            for (iid, text) in pending {
-                let item = json!({
+            for (iid, text, att_raw) in pending {
+                let att = parse_interjection_att(att_raw.as_deref());
+                let mut blocks = vec![json!({"type": "input_text", "text": text})];
+                blocks.extend(att.blocks.iter().cloned());
+                let mut item = json!({
                     "type": "message",
                     "role": "user",
                     "interjection": true,
-                    "content": [{"type": "input_text", "text": text}],
+                    "content": blocks,
                 });
+                if !att.meta.is_empty() {
+                    item["attachments"] = json!(att.meta);
+                }
                 if let Ok(m) = crate::db::repos::insert_message(
                     &self.ctx.pool,
                     &self.session_id,
@@ -1195,6 +1320,20 @@ impl Loop<'_> {
             context_snapshot(self.prefix.len(), &self.tools, &items),
         )
         .await;
+        // 本地编译账本：稳定前缀 / 动态负载分账 + 本地检索命中，落 events 供体检。
+        {
+            let (hits, inject_chars) = crate::agent::memory::router::last_inject_stats(&self.session_id);
+            let ci = crate::context_compiler::CompileInput {
+                stable_prefix_chars: self.prefix.chars().count(),
+                task_chars: self.goal_line.chars().count(),
+                open_items_chars: inject_chars,
+                local_hits: hits,
+                local_replaced_bytes: inject_chars.saturating_mul(3),
+                ..Default::default()
+            };
+            let view = crate::context_compiler::compile_view(&ci);
+            crate::context_compiler::record(&self.ctx.pool, &self.session_id, &view).await;
+        }
         let wire = to_wire_items(&items);
         if let Some(why) = crate::model::types::validate_wire_items(&wire) {
             tracing::error!(session = %self.session_id, why = %why, "wire 契约自检不通过（已尝试归一后仍异常）");

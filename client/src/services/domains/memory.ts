@@ -1,7 +1,7 @@
 
 import { http } from '../http';
 import { EP } from '../endpoints';
-import type { MemoryRow, MemoryStats, Persona, PreferenceRow } from '../contracts';
+import type { FactsView, MemoryRow, MemoryStats, Persona, PreferenceRow, RalphResetResult } from '../contracts';
 
 export const memoryApi = {
   persona: {
@@ -29,4 +29,15 @@ export const memoryApi = {
   },
 
   stats: (workspace = '') => http.get<MemoryStats>(EP.memory.stats(workspace)),
+
+  facts: {
+    view: (workspace = '') => http.get<FactsView>(EP.memory.proposals(workspace)),
+    approve: (id: string, workspace = '') =>
+      http.post<{ ok: boolean }>(EP.memory.approveProposal(id), { workspace }),
+    reject: (id: string, workspace = '') =>
+      http.post<{ ok: boolean }>(EP.memory.rejectProposal(id), { workspace }),
+  },
+
+  /** 续跑：新建同工作区会话（新上下文）+ 交接消息 + 立即启动一轮 */
+  ralph: (sessionId: string) => http.post<RalphResetResult>(EP.chat.ralph(sessionId)),
 };

@@ -145,9 +145,9 @@
 }
 .done-process-body { padding: 2px 0 4px; min-width: 0; }
 .assistant-unit-head .au-flame {
-  color: var(--real);
+  color: var(--water);
   flex-shrink: 0;
-  filter: drop-shadow(0 0 5px var(--real-soft));
+  filter: drop-shadow(0 0 5px var(--water-soft));
   display: block;
   transform: translateY(-1px);
 }
@@ -624,7 +624,7 @@ body.is-resizing-h { cursor: ns-resize; user-select: none; }
   color: var(--text);
   font-size: var(--fs-sm); line-height: 1.5;
 }
-.compose-skill-icon { color: var(--real); flex: none; }
+.compose-skill-icon { color: var(--water); flex: none; }
 .compose-skill-name {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-weight: var(--fw-medium);

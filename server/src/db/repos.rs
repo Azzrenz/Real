@@ -26,6 +26,9 @@ pub struct SessionRow {
     /// 看板栏位（todo/doing/done/blocked/archive）。与 `status` 分开：那是"在不在跑"。
     #[serde(default)]
     pub board: String,
+    /// 用户是否手工改过任务名。为 1 时自动命名/漂移检查一律不得覆盖（见 0026 迁移）。
+    #[serde(default)]
+    pub title_manual: i32,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -107,12 +110,15 @@ pub async fn create_session(
         area: None,
         agent_id: String::new(),
         board: "todo".into(),
+        title_manual: 0,
     })
 }
 
 pub async fn list_sessions(pool: &SqlitePool) -> AppResult<Vec<SessionRow>> {
+    // 列清单必须与 SessionRow 逐字段对齐：0026 加了 title_manual 后这里漏了一列，
+    // FromRow 解码直接报「no column found for name: title_manual」—— /api/sessions 全 500。
     Ok(sqlx::query_as::<_, SessionRow>(
-        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area, agent_id, board
+        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area, agent_id, board, title_manual
          FROM sessions ORDER BY updated_at DESC"
     ).fetch_all(pool).await?)
 }
@@ -126,7 +132,7 @@ pub async fn all_session_ids(pool: &SqlitePool) -> AppResult<std::collections::H
 
 pub async fn get_session(pool: &SqlitePool, id: &str) -> AppResult<Option<SessionRow>> {
     Ok(sqlx::query_as::<_, SessionRow>(
-        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area, agent_id, board
+        "SELECT id, title, status, system_prompt, created_at, updated_at, model, area, agent_id, board, title_manual
          FROM sessions WHERE id = ?1"
     ).bind(id).fetch_optional(pool).await?)
 }
@@ -162,6 +168,17 @@ pub async fn set_session_area(pool: &SqlitePool, id: &str, area: &str) -> AppRes
     sqlx::query("UPDATE sessions SET area = ?2, updated_at = ?3 WHERE id = ?1 AND area IS NULL")
         .bind(id)
         .bind(area.trim())
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// 标记用户已手工改过任务名：此后自动命名/漂移检查都不得覆盖。
+/// 与写 title 放在同一处调用（routes/sessions.rs 的 update）。
+pub async fn mark_title_manual(pool: &SqlitePool, id: &str) -> AppResult<()> {
+    sqlx::query("UPDATE sessions SET title_manual = 1, updated_at = ?2 WHERE id = ?1")
+        .bind(id)
         .bind(now())
         .execute(pool)
         .await?;
@@ -1534,15 +1551,19 @@ pub struct InterjectionRow {
     pub mode: String,
     pub status: String,
     pub created_at: String,
+    /// 插话携带的附件（JSON：{meta, blocks, ctx}，见 0027 迁移）；None = 纯文字插话。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<String>,
 }
 
 /// 入队：任何会话状态都接受（任务运行中 = 排队等轮边界；空闲 = 存着下次消费）
 pub async fn consumed_interjections_without_message(
     pool: &SqlitePool,
     session_id: &str,
-) -> AppResult<Vec<(i64, String)>> {
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, text FROM interjections          WHERE session_id = ?1 AND status = 'consumed' AND message_id IS NULL ORDER BY id",
+) -> AppResult<Vec<(i64, String, Option<String>)>> {
+    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, text, attachments FROM interjections \
+         WHERE session_id = ?1 AND status = 'consumed' AND message_id IS NULL ORDER BY id",
     )
     .bind(session_id)
     .fetch_all(pool)
@@ -1603,16 +1624,18 @@ pub async fn insert_interjection(
     text: &str,
     mode: &str,
     message_id: Option<&str>,
+    attachments: Option<&str>,
 ) -> AppResult<()> {
     sqlx::query(
-        "INSERT INTO interjections (session_id, text, mode, status, created_at, message_id) \
-         VALUES (?1, ?2, ?3, 'pending', ?4, ?5)",
+        "INSERT INTO interjections (session_id, text, mode, status, created_at, message_id, attachments) \
+         VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6)",
     )
     .bind(session_id)
     .bind(text)
     .bind(mode)
     .bind(now())
     .bind(message_id)
+    .bind(attachments)
     .execute(pool)
     .await?;
     Ok(())
@@ -1672,7 +1695,7 @@ pub async fn drain_interjections(
     consumed_round: i64,
 ) -> AppResult<Vec<InterjectionRow>> {
     let rows: Vec<InterjectionRow> = sqlx::query_as(
-        "SELECT id, session_id, text, mode, status, created_at FROM interjections \
+        "SELECT id, session_id, text, mode, status, created_at, attachments FROM interjections \
          WHERE session_id = ?1 AND status = 'pending' ORDER BY id",
     )
     .bind(session_id)
@@ -1711,7 +1734,7 @@ pub async fn list_interjections(
 ) -> AppResult<Vec<InterjectionRow>> {
     match status.as_deref() {
         Some(s) if !s.is_empty() => Ok(sqlx::query_as(
-            "SELECT id, session_id, text, mode, status, created_at FROM interjections \
+            "SELECT id, session_id, text, mode, status, created_at, attachments FROM interjections \
              WHERE session_id = ?1 AND status = ?2 ORDER BY id DESC LIMIT 50",
         )
         .bind(session_id)
@@ -1719,13 +1742,317 @@ pub async fn list_interjections(
         .fetch_all(pool)
         .await?),
         _ => Ok(sqlx::query_as(
-            "SELECT id, session_id, text, mode, status, created_at FROM interjections \
+            "SELECT id, session_id, text, mode, status, created_at, attachments FROM interjections \
              WHERE session_id = ?1 ORDER BY id DESC LIMIT 50",
         )
         .bind(session_id)
         .fetch_all(pool)
         .await?),
     }
+}
+
+/// 回合摘要卡（0028 `turn_digests`）：读侧蒸馏产物，key = 回合起点 user 消息 id。
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct TurnDigestRow {
+    pub session_id: String,
+    pub anchor_id: String,
+    pub source_hash: String,
+    pub card_json: String,
+    pub model: String,
+    pub created_at: String,
+}
+
+pub async fn get_turn_digest(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+) -> AppResult<Option<TurnDigestRow>> {
+    Ok(sqlx::query_as::<_, TurnDigestRow>(
+        "SELECT session_id, anchor_id, source_hash, card_json, model, created_at
+         FROM turn_digests WHERE session_id = ?1 AND anchor_id = ?2",
+    )
+    .bind(session_id)
+    .bind(anchor_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub async fn list_turn_digests(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> AppResult<Vec<TurnDigestRow>> {
+    Ok(sqlx::query_as::<_, TurnDigestRow>(
+        "SELECT session_id, anchor_id, source_hash, card_json, model, created_at
+         FROM turn_digests WHERE session_id = ?1 ORDER BY created_at ASC",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn upsert_turn_digest(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+    source_hash: &str,
+    card_json: &str,
+    model: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO turn_digests (session_id, anchor_id, source_hash, card_json, model, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))
+         ON CONFLICT(session_id, anchor_id) DO UPDATE SET
+             source_hash = excluded.source_hash,
+             card_json = excluded.card_json,
+             model = excluded.model,
+             created_at = datetime('now')",
+    )
+    .bind(session_id)
+    .bind(anchor_id)
+    .bind(source_hash)
+    .bind(card_json)
+    .bind(model)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 插话消息 id 集：user_positions 会把插话也当 user 回合起点，摘要卡回合化时要排除它们。
+pub async fn interjection_message_ids(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> AppResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM messages WHERE session_id = ?1 AND role = 'user'
+           AND json_extract(item_json, '$.interjection') = 1",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// 工作流经验卡（0029 `turn_workflows` + 0030 registry）：session_id='' 为全局卡（种子/晋升）。
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct WorkflowRow {
+    pub session_id: String,
+    pub anchor_id: String,
+    pub name: String,
+    pub card_json: String,
+    pub source: String,
+    pub model: String,
+    pub source_hash: String,
+    pub hits: i64,
+    pub created_at: String,
+    /// qualified（可注入）| quarantined（Qualify 未通过，隔离）| retired（重复合并/过时淘汰）
+    pub status: String,
+    pub qualify_note: String,
+    pub qualified_at: Option<String>,
+    pub last_used_at: Option<String>,
+    /// 结果归因：被注入后的回合成功 / 失败次数（0032）
+    pub used_ok: i64,
+    pub used_fail: i64,
+}
+
+const WORKFLOW_COLS: &str = "session_id, anchor_id, name, card_json, source, model, source_hash, hits, created_at, \
+status, qualify_note, qualified_at, last_used_at, used_ok, used_fail";
+
+pub async fn list_workflows(pool: &SqlitePool) -> AppResult<Vec<WorkflowRow>> {
+    Ok(sqlx::query_as::<_, WorkflowRow>(&format!(
+        "SELECT {WORKFLOW_COLS} FROM turn_workflows ORDER BY created_at ASC"
+    ))
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn get_workflow(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+) -> AppResult<Option<WorkflowRow>> {
+    Ok(sqlx::query_as::<_, WorkflowRow>(&format!(
+        "SELECT {WORKFLOW_COLS} FROM turn_workflows WHERE session_id = ?1 AND anchor_id = ?2"
+    ))
+    .bind(session_id)
+    .bind(anchor_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// 写入/更新一张工作流卡（含 registry 状态；Qualify 后由调用方传入）。
+pub async fn upsert_workflow(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+    name: &str,
+    card_json: &str,
+    source: &str,
+    model: &str,
+    source_hash: &str,
+    status: &str,
+    qualify_note: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO turn_workflows (session_id, anchor_id, name, card_json, source, model, source_hash, \
+         status, qualify_note, qualified_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                 CASE WHEN ?8 = 'qualified' THEN datetime('now') ELSE NULL END, datetime('now'))
+         ON CONFLICT(session_id, anchor_id) DO UPDATE SET
+             name = excluded.name,
+             card_json = excluded.card_json,
+             source = excluded.source,
+             model = excluded.model,
+             source_hash = excluded.source_hash,
+             status = excluded.status,
+             qualify_note = excluded.qualify_note,
+             qualified_at = CASE WHEN excluded.status = 'qualified' THEN datetime('now') ELSE turn_workflows.qualified_at END",
+    )
+    .bind(session_id)
+    .bind(anchor_id)
+    .bind(name)
+    .bind(card_json)
+    .bind(source)
+    .bind(model)
+    .bind(source_hash)
+    .bind(status)
+    .bind(qualify_note)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// registry 状态迁移（隔离 / 退休 / 恢复）：不改卡正文。
+pub async fn set_workflow_status(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+    status: &str,
+    note: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE turn_workflows
+            SET status = ?3, qualify_note = ?4,
+                qualified_at = CASE WHEN ?3 = 'qualified' THEN datetime('now') ELSE qualified_at END
+          WHERE session_id = ?1 AND anchor_id = ?2",
+    )
+    .bind(session_id)
+    .bind(anchor_id)
+    .bind(status)
+    .bind(note)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn bump_workflow_hits(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE turn_workflows
+            SET hits = hits + 1, last_used_at = datetime('now')
+          WHERE session_id = ?1 AND anchor_id = ?2",
+    )
+    .bind(session_id)
+    .bind(anchor_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 结果归因：卡被注入后本轮成功（used_ok+1）或失败（used_fail+1）；返回累计 (ok, fail)。
+pub async fn record_workflow_outcome(
+    pool: &SqlitePool,
+    session_id: &str,
+    anchor_id: &str,
+    ok: bool,
+) -> AppResult<(i64, i64)> {
+    let sql = if ok {
+        "UPDATE turn_workflows SET used_ok = used_ok + 1 WHERE session_id = ?1 AND anchor_id = ?2"
+    } else {
+        "UPDATE turn_workflows SET used_fail = used_fail + 1 WHERE session_id = ?1 AND anchor_id = ?2"
+    };
+    sqlx::query(sql)
+        .bind(session_id)
+        .bind(anchor_id)
+        .execute(pool)
+        .await?;
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT used_ok, used_fail FROM turn_workflows WHERE session_id = ?1 AND anchor_id = ?2",
+    )
+    .bind(session_id)
+    .bind(anchor_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.unwrap_or((0, 0)))
+}
+
+/// 二级摘要（阶段卡，0032 `turn_chapters`）：覆盖一组回合摘要卡。
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct ChapterRow {
+    pub session_id: String,
+    pub chapter_id: String,
+    pub covers_json: String,
+    pub card_json: String,
+    pub source_hash: String,
+    pub model: String,
+    pub created_at: String,
+}
+
+pub async fn list_chapters(pool: &SqlitePool, session_id: &str) -> AppResult<Vec<ChapterRow>> {
+    Ok(sqlx::query_as::<_, ChapterRow>(
+        "SELECT session_id, chapter_id, covers_json, card_json, source_hash, model, created_at
+           FROM turn_chapters WHERE session_id = ?1 ORDER BY created_at ASC",
+    )
+    .bind(session_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn upsert_chapter(
+    pool: &SqlitePool,
+    session_id: &str,
+    chapter_id: &str,
+    covers_json: &str,
+    card_json: &str,
+    source_hash: &str,
+    model: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO turn_chapters (session_id, chapter_id, covers_json, card_json, source_hash, model, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'))
+         ON CONFLICT(session_id, chapter_id) DO UPDATE SET
+             covers_json = excluded.covers_json,
+             card_json = excluded.card_json,
+             source_hash = excluded.source_hash,
+             model = excluded.model",
+    )
+    .bind(session_id)
+    .bind(chapter_id)
+    .bind(covers_json)
+    .bind(card_json)
+    .bind(source_hash)
+    .bind(model)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 记录一次离线整理（consolidation）审计行。
+pub async fn record_consolidation(
+    pool: &SqlitePool,
+    trigger_src: &str,
+    stats_json: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO memory_consolidations (ran_at, trigger_src, stats_json)
+         VALUES (datetime('now'), ?1, ?2)",
+    )
+    .bind(trigger_src)
+    .bind(stats_json)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

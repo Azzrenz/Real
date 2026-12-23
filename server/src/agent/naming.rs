@@ -82,15 +82,20 @@ pub fn area_from_paths(paths: &[String]) -> Option<String> {
 
 /// 改名：仍占位才改。
 pub async fn apply(pool: &SqlitePool, session_id: &str, user_input: &str) {
-    let current: Option<String> = sqlx::query_scalar("SELECT title FROM sessions WHERE id = ?1")
-        .bind(session_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-    let Some(current) = current else {
+    let row: Option<(String, i32)> =
+        sqlx::query_as("SELECT title, title_manual FROM sessions WHERE id = ?1")
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let Some((current, title_manual)) = row else {
         return;
     };
+    // 用户手工改过的名字：任何自动命名都不得覆盖（0026 迁移）。
+    if title_manual != 0 {
+        return;
+    }
     if !is_placeholder(&current) {
         return;
     }
